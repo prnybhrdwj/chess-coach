@@ -5,26 +5,32 @@
 
 **Tactics puzzles made from your own mistakes.**
 
-Generic puzzle sets train generic patterns. This coach reads your Chess.com games and runs Stockfish over every move. It finds the moments where you **missed** a short tactic, or **allowed** your opponent one, and turns those moments into a daily set of 10 puzzles on your phone.
+Generic puzzle sets train generic patterns. This coach reads your Chess.com games and runs Stockfish over every move. It finds the moments where you **missed** a short tactic, or **allowed** your opponent one. Those moments become puzzles on your phone: a short review of your latest games, and a daily training set built around your weak spots.
 
 It runs free on GitHub or on your own computer. No accounts, no ads, and no AI calls at runtime.
 
-![Four screens: today's puzzles, a defence puzzle, the answer with arrows, and the progress tracker](docs/screenshots/overview.png)
+![Four screens: Today with a streak, a training puzzle, the end-of-session summary, and a review of a recent game](docs/screenshots/overview.png)
 
 ## What you get
 
-- **10 puzzles a day from your own games.**
-  - About 60% are defence: *"You played 9...Be6. How does White punish it?"*
-  - The rest are attack: *"Your move. Find the strongest continuation."*
-  - You find the move yourself. The answer and arrows appear only after a try.
-- **Tactics tracked as skills**: forks, pins, skewers, back-rank weaknesses and about 30 more. Your weakest ones come up most.
-- **Nothing is ever "mastered".** Solved puzzles come back after 1, 3, 7, 14 and 30 days; missed ones come back tomorrow.
-- **Harder practice when you're ready.** When you spot most of your chances and rarely give tactics away, it mixes in [Lichess puzzles](https://database.lichess.org/#puzzles) above your level.
-- **A tracker**:
+- **Train: 10 puzzles a day.**
+  - 6 come from your own games, but only once they're a week old, so you're reading the board, not remembering the game.
+  - 4 come from the [Lichess puzzle database](https://database.lichess.org/#puzzles), close to your rating and on your weakest tactics.
+  - Each puzzle is posed neutrally (*"Black just played 9...Be6. How does White punish it?"*). You find the move yourself; the answer and arrows appear only after a try.
+- **Review your latest games.** Up to 8 key moments from your newest games, walked through with arrows. Tactics your opponents actually used come first. Review doesn't affect your scores, because you remember those games.
+- **A summary after every session:**
+  - your first-try score against your 7-day average
+  - each tactic you trained, with its score over your last 25 tries
+  - one lesson to take away, with the puzzle to replay
+  - how often you give tactics away in real games, against your target
+- **A streak.** A day counts when all 10 training puzzles get a real try. Every 7 days in a row earns a freeze (hold up to 2), which covers one missed day.
+- **Nothing is ever "mastered".** Solved puzzles come back after 3, 7, 14 and 30 days; missed ones come back tomorrow. At most 4 of the 10 are repeats, so there's always something new.
+- **Harder practice when you're ready.** Once you spot most of your chances and rarely give tactics away, the Lichess puzzles move about 200 points above your level.
+- **A tracker:**
   - your rating goal and pace
+  - your streak, with a calendar of training days
   - spot rate (tactics found out of chances)
   - tactics allowed per game, by week and month
-  - the three tactics that cost you most each week
   - every game with its score
 
 ## Set it up
@@ -39,7 +45,7 @@ GitHub runs the analysis every night and hosts the app, so your computer can sta
    - your time zone
    - your rating goal
 3. Go to **Settings → Pages**. Under *Build and deployment*, set **Source** to **GitHub Actions**.
-4. Go to **Actions → Update coach → Run workflow**. The first run analyses about 100 recent rapid games, which took 12 minutes for the maintainer. After that, it runs every night and only analyses new games, which takes a few minutes.
+4. Go to **Actions → Update coach → Run workflow**. The first run analyses about 100 recent rapid games (12 minutes for the maintainer) and downloads the Lichess puzzle database once (about 7 minutes). After that, it runs every night and only analyses new games, which takes a few minutes.
 5. On your phone, open `https://<your-github-username>.github.io/<repo-name>/`, then use **Share → Add to Home Screen**.
 
 > **Privacy:** GitHub Pages sites are public. Anyone with the link can see your puzzles and stats. Your games are already public on Chess.com. Your puzzle answers stay on your phone (see [Your progress](#your-progress)).
@@ -51,7 +57,7 @@ Requires macOS or Linux, with Python 3.9+ and curl.
 ```bash
 git clone https://github.com/prnybhrdwj/chess-coach.git && cd chess-coach
 nano config.json        # set "user" to your Chess.com username
-bash run.sh             # sets up Python, downloads Stockfish 17.1, analyses ~100 recent games
+bash run.sh             # sets up Python, downloads Stockfish 17.1 and Lichess puzzles, analyses ~100 recent games
 bash serve.sh           # prints a link and QR code for your phone (same Wi-Fi)
 ```
 
@@ -72,19 +78,21 @@ On Linux, install Stockfish yourself (e.g. `apt install stockfish`); `run.sh` us
   "goal_rating": 1500,
   "goal_date": "2026-12-31",
   "puzzles_per_day": 10,
+  "cool_off_days": 7,
+  "lichess_per_day": 4,
   "harder_when": {"spot_rate": 0.7, "allowed_per_game": 0.5}
 }
 ```
 
-`harder_when` turns on Lichess puzzles about 200 points above your level. Both conditions must hold over the last 4 weeks:
+- `cool_off_days`: how old a game must be before its positions appear in training.
+- `lichess_per_day`: how many of the daily puzzles come from Lichess.
+
+`harder_when` moves the Lichess puzzles about 200 points above your level. Both conditions must hold over the last 4 weeks:
 
 - you found at least 70% of your tactical chances
 - you allowed at most 0.5 tactics per game
 
-The Lichess puzzle database is downloaded once:
-
-- On GitHub: run the workflow with *Also download Lichess puzzles* ticked.
-- Locally: `bash run.sh --lichess`.
+The Lichess puzzle database (about 300 MB) is downloaded automatically on the first run and filtered to about 15,000 well-rated puzzles. To refresh it, run the workflow with *Re-download the Lichess puzzle database* ticked, or `bash run.sh --lichess` locally.
 
 ## How it works
 
@@ -128,7 +136,7 @@ It's a small sample from one ~1100-rated player, so treat these numbers as a dir
 
 ## Your progress
 
-Your puzzle answers are saved in the browser on your phone.
+Your puzzle answers, and the streak worked out from them, are saved in the browser on your phone.
 
 - **Back it up.** Use **Tracker → Your progress → Back up** now and then, and **Restore** on a new phone.
 - **Add the app to your Home Screen.** On iPhone, Safari can clear a website's saved data if you don't visit it for a while. Home Screen apps are exempt from that rule.

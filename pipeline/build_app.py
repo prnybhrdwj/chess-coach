@@ -201,6 +201,7 @@ def build_stats(results: list, cfg: dict) -> dict:
                                                                current + 150 + (200 if harder else 0)] if current else None},
         "weakMotifs": dict(weak.most_common()),
         "weakLichess": lichess_weights(weak),
+        "lichessAlias": LICHESS_ALIAS,
         "costly": [{"name": k, "count": v} for k, v in costly.most_common(3)],
         "rolling4": roll,
         "weeks": [{"start": k.isoformat(), "end": (k + timedelta(days=6)).isoformat(), **agg(v)}
@@ -215,7 +216,8 @@ def build_stats(results: list, cfg: dict) -> dict:
             "allowed": sum(m["type"] == "guard_allowed" for m in g["moments"]),
             "punished": sum(m["type"] == "guard_allowed" and bool(m.get("opp_found")) for m in g["moments"]),
             "moments": [{"id": f"own-{g['url'].rstrip('/').rsplit('/', 1)[-1]}-{m['ply']}-{m['type']}",
-                         "type": m["type"], "motif": m["motif"], "move": f"{m['move_label']} {m['played_san']}"}
+                         "type": m["type"], "motif": m["motif"], "move": f"{m['move_label']} {m['played_san']}",
+                         "used": bool(m.get("opp_found")), "ply": m["ply"]}
                         for m in g["moments"]],
         } for g in games],
     }

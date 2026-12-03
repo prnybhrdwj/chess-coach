@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 APP = ROOT / "app"
 ATTEMPTS = ROOT / "data" / "attempts.json"
 LOCK = threading.Lock()
-FIELDS = ("id", "date", "ok", "ts", "motif", "side")
+FIELDS = ("id", "date", "ok", "ts", "motif", "side", "src", "mode", "tried", "age")
 
 
 def load() -> dict:

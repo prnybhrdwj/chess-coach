@@ -85,8 +85,22 @@ function restoreProgress(input) {
   });
 }
 
+// ---------- dates ----------
+const pad2 = (n) => String(n).padStart(2, "0");
+const dayKey = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const addDays = (key, n) => { const d = parseDate(key); d.setDate(d.getDate() + n); return dayKey(d); };
+const gameDay = (p) => (p.game && p.game.ts ? dayKey(new Date(p.game.ts * 1000)) : null);
+const gameAge = (p, date = today()) => (p.src === "own" && gameDay(p) ? daysBetween(gameDay(p), date) : null);
+const hashStr = (str) => { let h = 2166136261; for (let i = 0; i < str.length; i++) h = Math.imul(h ^ str.charCodeAt(i), 16777619); return h >>> 0; };
+
+// Attempt modes: "train" (the daily set), "extra" (more practice), "game" (Practise from Games),
+// "review" (looking back at last night's games). Old answers have no mode and count as "train".
+const isTrain = (a) => !a.mode || a.mode === "train";
+const isPractice = (a) => !a.mode || a.mode === "train" || a.mode === "extra";
+const srHist = (id) => (attempts[id] || []).filter((a) => a.mode !== "review");
+
 // ---------- daily selection: never "mastered", spaced repeats ----------
-const INTERVALS = [1, 3, 7, 14, 30];
+const INTERVALS = [3, 7, 14, 30];   // days until a solved puzzle returns; a miss returns tomorrow
 function dueIn(hist) {
   if (!hist || !hist.length) return -1;                        // unseen
   const last = hist[hist.length - 1];
@@ -95,32 +109,59 @@ function dueIn(hist) {
   for (let i = hist.length - 1; i >= 0 && hist[i].ok; i--) streak++;
   return INTERVALS[Math.min(streak, INTERVALS.length) - 1];
 }
-function pickDay(n, date = today()) {
-  const prior = (id) => (attempts[id] || []).filter((a) => a.date < date);
-  const weight = stats.weakMotifs || {};
-  const score = (p) => {
-    const h = prior(p.id);
-    if (!h.length) return [0, rank[p.id] ?? 1e9];              // unseen, newest games first
+const weightOf = (p) => ((p.src === "lichess" ? stats.weakLichess : stats.weakMotifs) || {})[p.motif] || 0;
+// Order a pool: repeats that are due (weakest tactics first), then unseen (weakest first), then the rest.
+function ordered(list, date) {
+  const key = (p) => {
+    const h = srHist(p.id).filter((a) => a.date < date);
+    if (!h.length) return [1, -weightOf(p), p.src === "own" ? rank[p.id] ?? 1e9 : hashStr(p.id)];
     const since = daysBetween(h[h.length - 1].date, date), due = dueIn(h);
-    if (since >= due) return [1, -(weight[p.motif] || 0) * 10 - (since - due)];
-    return [2, -since];                                        // not due yet: least recently seen
+    if (since >= due) return [0, -weightOf(p) * 10 - (since - due), 0];
+    return [2, -since, 0];
   };
-  const order = (list) => list.map((p) => [score(p), p]).sort((a, b) => a[0][0] - b[0][0] || a[0][1] - b[0][1]).map((x) => x[1]);
-  const def = order(bank.filter((p) => p.side === "defence"));
-  let att = order(bank.filter((p) => p.side === "attack"));
-  if (stats.level && stats.level.harder && lichess.length) {   // good numbers: add harder puzzles from Lichess
-    const [lo, hi] = stats.level.band;
-    const fresh = lichess.filter((p) => p.rating >= lo && p.rating <= hi && !prior(p.id).length);
-    fresh.sort((a, b) => (weight[b.motif] || 0) - (weight[a.motif] || 0));
-    att = [...fresh.slice(0, Math.ceil(n / 3)), ...att];
-  }
-  const out = [], nDef = Math.ceil(n * 0.6);                    // defence first: it's what loses games
-  while (out.length < n && (def.length || att.length)) {
-    const wantDef = out.filter((p) => p.side === "defence").length < nDef;
-    const src = (wantDef && def.length) || !att.length ? def : att;
-    out.push(src.shift());
-  }
-  return out.map((p) => p.id);
+  return list.map((p) => [key(p), p]).sort((a, b) => a[0][0] - b[0][0] || a[0][1] - b[0][1] || a[0][2] - b[0][2]).map((x) => x[1]);
+}
+const inBand = (p) => { const b = stats.level && stats.level.band; return !b || (p.rating >= b[0] && p.rating <= b[1]); };
+const isDue = (p, date) => {
+  const h = srHist(p.id).filter((a) => a.date < date);
+  return h.length > 0 && daysBetween(h[h.length - 1].date, date) >= dueIn(h);
+};
+const maxRepeats = (n) => Math.round(n * 0.4);   // at most 4 of 10: the rest is always new
+function pickDay(n, date = today()) {
+  const cool = stats.coolOffDays ?? 7;
+  const seen = (p) => srHist(p.id).some((a) => a.date < date);
+  // Your own games only once they've had time to fade from memory; Lichess puzzles near your level.
+  const own = bank.filter((p) => seen(p) || (gameAge(p, date) ?? 99) >= cool);
+  const li = lichess.filter((p) => inBand(p) || seen(p));
+  const nLi = Math.min(n, li.length ? stats.lichessPerDay ?? 4 : 0);
+  const nOwn = n - nLi, nDef = Math.ceil(nOwn * 0.6);         // defence first: it's what loses games
+  const out = [], perMotif = {};
+  const take = (list, k, cap = 3) => {
+    for (const p of list) {
+      if (k <= 0) break;
+      if (out.includes(p) || (perMotif[p.motif] || 0) >= cap) continue;
+      out.push(p);
+      perMotif[p.motif] = (perMotif[p.motif] || 0) + 1;
+      k--;
+    }
+    return k;
+  };
+  const ownOrd = ordered(own, date), liOrd = ordered(li, date);
+  take(ordered([...own, ...li].filter((p) => isDue(p, date)), date), maxRepeats(n));   // repeats first, capped
+  const ownNew = ownOrd.filter((p) => !seen(p)), liNew = liOrd.filter((p) => !seen(p));
+  const have = (src) => out.filter((p) => (p.src === "lichess") === (src === "lichess")).length;
+  const defHave = out.filter((p) => p.src !== "lichess" && p.side === "defence").length;
+  take(ownNew.filter((p) => p.side === "defence"), Math.max(0, nDef - defHave));
+  take(ownNew.filter((p) => p.side === "attack"), Math.max(0, nOwn - have("own")));
+  take(ownNew, Math.max(0, nOwn - have("own")));           // either side if one ran short
+  take(liNew, Math.max(0, n - out.length - Math.max(0, nOwn - have("own"))));
+  take([...ownNew, ...liNew], n - out.length);
+  take([...ownOrd, ...liOrd], n - out.length, 99);      // relax the cap; allow more repeats
+  take(ordered(bank, date), n - out.length, 99);                // last resort: recent games
+  // Mix them: a Lichess puzzle every third slot.
+  const o = out.filter((p) => p.src !== "lichess"), l = out.filter((p) => p.src === "lichess"), mixed = [];
+  for (let i = 0; o.length || l.length; i++) mixed.push(((i % 3 === 1 && l.length) || !o.length ? l : o).shift());
+  return mixed.map((p) => p.id);
 }
 function todaysIds() {
   const key = "coach-day";
@@ -132,7 +173,80 @@ function todaysIds() {
   try { localStorage.setItem(key, JSON.stringify({ date: today(), ids })); } catch (e) { /* ignore */ }
   return ids;
 }
-const firstTry = (id, date = today()) => { const h = (attempts[id] || []).filter((a) => a.date === date); return h.length ? h[0].ok : null; };
+const firstTry = (id, date = today()) => { const h = (attempts[id] || []).filter((a) => a.date === date && a.mode !== "review"); return h.length ? h[0].ok : null; };
+
+// Extra practice on one tactic ("Train 5 more"), kept for the day.
+function pickExtra(motif, k = 5) {
+  const t = today(), dayIds = todaysIds(), alias = (stats.lichessAlias || {})[motif] || motif;
+  const cool = stats.coolOffDays ?? 7;
+  const fits = (p) => !dayIds.includes(p.id) && firstTry(p.id) === null;
+  const own = bank.filter((p) => fits(p) && p.motif === motif && (srHist(p.id).length || (gameAge(p) ?? 99) >= cool));
+  const li = lichess.filter((p) => fits(p) && inBand(p) && (p.motif === motif || p.motif === alias));
+  const ids = [...ordered(own, t), ...ordered(li, t)].slice(0, k).map((p) => p.id);
+  try { localStorage.setItem("coach-extra", JSON.stringify({ date: t, motif, ids })); } catch (e) { /* ignore */ }
+  return ids;
+}
+function extraIds() {
+  try { const e = JSON.parse(localStorage.getItem("coach-extra") || "null"); return e && e.date === today() ? e : null; } catch (e) { return null; }
+}
+
+// ---------- streak: a day counts when all of the day's training puzzles get a real try ----------
+function streakInfo() {
+  const goal = stats.puzzlesPerDay || 10, t = today(), by = {};
+  for (const [id, list] of Object.entries(attempts)) for (const a of list) {
+    if (!isTrain(a) || a.tried === false) continue;
+    (by[a.date] = by[a.date] || new Set()).add(id);
+  }
+  const count = (d) => (by[d] ? by[d].size : 0);
+  const days = Object.keys(by).sort(), status = {};
+  let current = 0, best = 0, freezes = 0;
+  const earn = () => { if (current % 7 === 0) freezes = Math.min(2, freezes + 1); };
+  if (days.length) {
+    for (let d = days[0]; d < t; d = addDays(d, 1)) {
+      if (count(d) >= goal) { current++; status[d] = "done"; earn(); }
+      else if (current > 0 && freezes > 0) { freezes--; status[d] = "frozen"; }
+      else { current = 0; status[d] = "missed"; }
+      best = Math.max(best, current);
+    }
+  }
+  const doneToday = count(t) >= goal;
+  if (doneToday) { current++; status[t] = "done"; earn(); best = Math.max(best, current); }
+  return { current, best, freezes, goal, todayCount: count(t), doneToday, status, count };
+}
+function weekStrip(st) {
+  const t = parseDate(today()), monday = addDays(today(), -((t.getDay() + 6) % 7));
+  return `<div class="week" aria-label="This week">${["M", "T", "W", "T", "F", "S", "S"].map((n, i) => {
+    const d = addDays(monday, i), s = st.status[d];
+    const cls = s === "done" ? "done" : s === "frozen" ? "frozen" : d === today() ? "today" : d > today() ? "future" : "";
+    const label = s === "done" ? "✓" : s === "frozen" ? "❄" : "";
+    return `<span><i class="${cls}" aria-label="${d}: ${s || (d === today() ? "today" : d > today() ? "upcoming" : "no streak")}">${label}</i>${n}</span>`;
+  }).join("")}</div>`;
+}
+
+// ---------- review: walk through the moments from your latest games ----------
+function reviewed() { try { return JSON.parse(localStorage.getItem("coach-reviewed") || "{}"); } catch (e) { return {}; } }
+function reviewGames() {
+  const done = reviewed(), now = Date.now() / 1000;
+  return (stats.games || []).filter((g) => g.ts && now - g.ts <= 48 * 3600 && !done[g.url]).sort((a, b) => a.ts - b.ts);
+}
+// At most REVIEW_MAX moments, so a review stays short: tactics your opponent actually used first,
+// then chances you missed, then tactics you allowed that went unpunished. Shown in game order.
+const REVIEW_MAX = 8;
+function reviewAll(games) {
+  const items = [];
+  for (const g of games) for (const m of g.moments) if (m.type !== "spot_found" && byId[m.id]) items.push({ g, m, p: byId[m.id] });
+  return items;
+}
+function reviewItems(games) {
+  const prio = (it) => (it.m.type === "guard_allowed" && it.m.used ? 2 : it.m.type === "spot_missed" ? 1 : 0);
+  return reviewAll(games).sort((a, b) => prio(b) - prio(a) || b.g.ts - a.g.ts).slice(0, REVIEW_MAX)
+    .sort((a, b) => a.g.ts - b.g.ts || (a.m.ply || 0) - (b.m.ply || 0));
+}
+function markReviewed(games) {
+  const done = reviewed();
+  for (const g of games) done[g.url] = today();
+  try { localStorage.setItem("coach-reviewed", JSON.stringify(done)); } catch (e) { /* ignore */ }
+}
 
 // ---------- board ----------
 function sqXY(name, flip) {
@@ -182,11 +296,16 @@ function kingInCheck(game) {
 }
 
 // ---------- puzzle ----------
+// ctx: "day" (today's set), "extra" (more practice), "game" (from the Games tab), "review" (try a review moment)
+const MODE = { day: "train", extra: "extra", game: "game", review: "review" };
+const personal = (ctx) => ctx === "game" || ctx === "review";
 let P = null;   // current puzzle state
 function startPuzzle(id, ctx) {
   const p = byId[id];
   const game = new Chess(p.fen);
-  P = { p, game, idx: 0, mistakes: 0, hinted: false, done: false, revealed: false, sel: null, msg: "", ctx,
+  // Training shows every position from the side to move, like any puzzle; review keeps your own side.
+  const flip = personal(ctx) ? p.orient === "black" : game.turn() === "b";
+  P = { p, game, idx: 0, mistakes: 0, hinted: false, done: false, revealed: false, tried: false, sel: null, msg: "", ctx, flip,
         last: p.pre ? uciSq(p.pre.uci) : [], frame: 0, frames: null, recorded: false };
   if (location.hash !== "#puzzle") location.hash = "puzzle";   // route() renders it
   else { renderPuzzle(); window.scrollTo(0, 0); }
@@ -204,6 +323,7 @@ function tryMove(from, to) {
   let mv;
   try { mv = g.move({ from, to, promotion: promo }); } catch (e) { mv = null; }
   if (!mv) return;
+  P.tried = true;
   const uci = from + to + (promo || "");
   const exp = expectedMove();
   const ok = uci === exp || (P.idx === 0 && (P.p.accept || []).includes(uci)) || (P.p.mateAny && g.isCheckmate());
@@ -236,28 +356,34 @@ function tryMove(from, to) {
 function record(ok) {
   if (P.recorded) return;
   P.recorded = true;
-  saveAttempt({ id: P.p.id, date: today(), ok, ts: Date.now(), motif: P.p.motif, side: P.p.side });
+  const p = P.p;
+  saveAttempt({ id: p.id, date: today(), ok, ts: Date.now(), motif: p.motif, side: p.side, src: p.src,
+                mode: MODE[P.ctx] || "train", tried: P.tried, age: gameAge(p) });
 }
 function finish(solved) {
   P.done = true;
   if (solved) record(P.mistakes === 0 && !P.hinted && !P.revealed);
-  buildFrames();
+  P.frames = framesFor(P.p, false);
   P.frame = 0;
   renderPuzzle();
 }
 function reveal() { P.revealed = true; record(false); finish(false); }
-function buildFrames() {
-  const p = P.p, g = new Chess(p.fen), solver = g.turn();
+// Board frames for the answer: the start, then each move of the line with an arrow.
+// In review, the first frame also shows the move you played in the game (red).
+function framesFor(p, review) {
+  const g = new Chess(p.fen), solver = g.turn();
   const solverCol = p.side === "defence" ? ORANGE : GREEN;
-  const frames = [{ fen: g.fen(), last: p.pre ? uciSq(p.pre.uci) : [], arrows: [], cap: p.pre ? `After ${p.pre.san}` : "Start" }];
-  if (p.solution[0]) frames[0].arrows.push([...uciSq(p.solution[0]), solverCol]);
+  const start = { fen: g.fen(), last: p.pre ? uciSq(p.pre.uci) : [], arrows: [], cap: p.pre ? `After ${p.pre.san}` : "Start" };
+  if (review && p.side === "defence" && p.pre) { start.arrows.push([...uciSq(p.pre.uci), RED]); start.cap = `You played ${p.pre.san}`; }
+  else if (p.solution[0]) start.arrows.push([...uciSq(p.solution[0]), solverCol]);
+  const frames = [start];
   for (const u of p.solution) {
     const col = g.turn() === solver ? solverCol : GREY;
     let mv;
     try { mv = g.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] }); } catch (e) { break; }
     frames.push({ fen: g.fen(), last: uciSq(u), arrows: [[...uciSq(u), col]], cap: mv.san });
   }
-  P.frames = frames;
+  return frames;
 }
 function legalDots(sq) {
   try { return P.game.moves({ square: sq, verbose: true }).map((m) => m.to); } catch (e) { return []; }
@@ -271,52 +397,70 @@ function onBoardTap(e) {
   P.sel = piece && piece.color === g.turn() && g.turn() === solverColor() ? sq : null;
   renderPuzzle();
 }
+function origin(p) {
+  if (p.src === "lichess") return `Lichess puzzle, rated ${p.rating}.`;
+  const age = gameAge(p);
+  if (!p.game || age == null) return "";
+  return `From your game vs ${esc(p.game.opp)}, ${age === 0 ? "today" : age === 1 ? "yesterday" : `${age} days ago`}.`;
+}
+function stepper(frames, i, flip) {
+  const fr = frames[i];
+  return `<div class="board">${boardSVG(fr.fen, flip, { last: fr.last, arrows: fr.arrows })}</div>
+    <div class="steps"><button class="btn" id="fp" aria-label="Previous step" ${i === 0 ? "disabled" : ""}>◀</button>
+      <p>${i === 0 ? esc(fr.cap) : `Step ${i} of ${frames.length - 1}: ${esc(fr.cap)}`}</p>
+      <button class="btn" id="fn" aria-label="Next step" ${i === frames.length - 1 ? "disabled" : ""}>▶</button></div>`;
+}
 function renderPuzzle() {
-  const p = P.p, flip = p.orient === "black", dayIds = P.ctx === "day" ? todaysIds() : null;
-  const pos = dayIds ? dayIds.indexOf(p.id) + 1 : null;
-  const back = P.ctx === "game" ? "games" : "today";
-  const head = `<a class="back" href="#${back}">‹ ${back === "games" ? "Games" : "Today"}</a>
-    <p class="small" style="font-weight:600">${pos ? `${pos} of ${dayIds.length} · ` : ""}${p.side === "defence" ? "Defence" : "Attack"}${p.src === "lichess" ? " · Lichess " + p.rating : ""}</p>`;
+  const p = P.p, flip = P.flip, ctx = P.ctx;
+  const dayIds = ctx === "day" ? todaysIds() : ctx === "extra" && extraIds() ? extraIds().ids : null;
+  const pos = dayIds && dayIds.includes(p.id) ? dayIds.indexOf(p.id) + 1 : null;
+  const back = ctx === "game" ? ["games", "Games"] : ctx === "review" ? ["review", "Review"] : ctx === "extra" && daySummaryReady() ? ["summary", "Summary"] : ["today", "Today"];
+  const label = ctx === "day" ? "Train" : ctx === "extra" ? "More practice" : ctx === "review" ? "Review" : p.side === "defence" ? "Defence" : "Attack";
+  const head = `<a class="back" href="#${back[0]}">‹ ${back[1]}</a>
+    <p class="small" style="font-weight:600">${pos ? `${pos} of ${dayIds.length} · ` : ""}${label}</p>`;
   if (!P.done) {
-    const g = P.game;
+    const g = P.game, side = solverColor() === "w" ? "White" : "Black";
     const opts = { last: P.last, sel: P.sel, dots: P.sel ? legalDots(P.sel) : [], check: kingInCheck(g) };
-    const youAre = p.side === "defence" && p.src === "own" ? `<p class="small mute" style="margin-top:6px">You're ${solverColor() === "w" ? "White" : "Black"} for this one. Tap a piece, then its square.</p>`
-      : `<p class="small mute" style="margin-top:6px">${solverColor() === "w" ? "White" : "Black"} to move. Tap a piece, then its square.</p>`;
+    const prompt = personal(ctx) ? p.prompt : p.trainPrompt || p.prompt;
+    const how = personal(ctx) && p.side === "defence" && p.src === "own" ? `You're ${side} for this one.` : `${side} to move.`;
     $("#view").innerHTML = `<div class="row">${head}</div>
-      <h2 style="font-size:26px;margin-top:6px">${esc(p.prompt)}</h2>${youAre}
+      <h2 style="font-size:26px;margin-top:6px">${esc(prompt)}</h2><p class="small mute" style="margin-top:6px">${how} Tap a piece, then its square.</p>
       ${P.hinted ? `<p class="small" style="margin-top:6px">Hint: <b>${esc(p.motif)}</b></p>` : ""}
       <div class="board" id="board">${boardSVG(g.fen(), flip, opts)}</div>
       <p class="msg">${P.msg}</p>
-      <div class="two" style="margin-top:8px"><button class="btn" id="hint" ${P.hinted ? "disabled" : ""}>Hint</button><button class="btn" id="show">Show answer</button></div>`;
+      <div class="two" style="margin-top:8px"><button class="btn" id="hint" ${P.hinted ? "disabled" : ""}>Hint</button><button class="btn" id="show">Show answer</button></div>
+      ${ctx === "day" && !P.tried ? `<p class="tiny mute" style="margin-top:8px">Make a move before showing the answer, so this puzzle counts toward your streak.</p>` : ""}`;
     $("#board").addEventListener("click", onBoardTap);
     $("#hint").onclick = () => { P.hinted = true; renderPuzzle(); };
     $("#show").onclick = reveal;
     return;
   }
-  const fr = P.frames[P.frame], ok = firstTry(p.id) === true && P.mistakes === 0 && !P.revealed && !P.hinted;
-  const next = nextInDay();
+  const ok = firstTry(p.id) === true && P.mistakes === 0 && !P.revealed && !P.hinted;
+  const next = ctx === "day" ? nextInDay() : ctx === "extra" ? nextInExtra() : null;
+  const after = ctx === "day" && !next ? `<a class="btn pri" href="#summary">See today's summary</a>`
+    : next ? `<button class="btn pri" id="next">Next puzzle</button>`
+    : ctx === "review" ? `<a class="btn pri" href="#review">Back to review</a>`
+    : ctx === "extra" ? `<a class="btn pri" href="#summary">Back to summary</a>`
+    : `<a class="btn pri" href="#${back[0]}">Done</a>`;
   $("#view").innerHTML = `<div class="row">${head}</div>
     <p style="margin-top:6px"><span class="chip ${ok ? "ok" : "ko"}">${ok ? "Found it" : P.revealed ? "Answer shown" : "Solved, with help"}</span>
       <span class="small mute">&nbsp;${p.side === "defence" ? "Defence" : "Attack"} skill: ${esc(p.motif)}</span></p>
     <h1 style="font-size:34px">${esc(p.motif)}</h1>
-    <div class="board">${boardSVG(fr.fen, flip, { last: fr.last, arrows: fr.arrows })}</div>
-    <div class="steps"><button class="btn" id="fp" aria-label="Previous step" ${P.frame === 0 ? "disabled" : ""}>◀</button>
-      <p>${P.frame === 0 ? esc(fr.cap) : `Step ${P.frame} of ${P.frames.length - 1}: ${esc(fr.cap)}`}</p>
-      <button class="btn" id="fn" aria-label="Next step" ${P.frame === P.frames.length - 1 ? "disabled" : ""}>▶</button></div>
+    ${stepper(P.frames, P.frame, flip)}
     <p style="margin-top:12px">${esc(p.explain)}</p>
     ${p.tip ? `<p class="small mute" style="margin-top:8px">${esc(p.tip)}</p>` : ""}
+    ${personal(ctx) ? "" : `<p class="small mute" style="margin-top:8px">${origin(p)}</p>`}
     <div class="two" style="margin-top:16px">
-      ${p.game && p.game.url ? `<a class="btn" href="${esc(p.game.url)}" target="_blank" rel="noopener">Open game</a>` : "<span></span>"}
-      ${next ? `<button class="btn pri" id="next">Next puzzle</button>` : `<a class="btn pri" href="#today">Done</a>`}
+      ${p.game && p.game.url ? `<a class="btn" href="${esc(p.game.url)}" target="_blank" rel="noopener">${p.src === "lichess" ? "Open on Lichess" : "Open game"}</a>` : "<span></span>"}
+      ${after}
     </div>`;
   $("#fp").onclick = () => { P.frame--; renderPuzzle(); };
   $("#fn").onclick = () => { P.frame++; renderPuzzle(); };
-  if (next) $("#next").onclick = () => startPuzzle(next, "day");
+  if (next) $("#next").onclick = () => startPuzzle(next, ctx);
 }
-function nextInDay() {
-  if (P.ctx !== "day") return null;
-  return todaysIds().find((id) => firstTry(id) === null && id !== P.p.id) || null;
-}
+function nextInDay() { return todaysIds().find((id) => firstTry(id) === null && id !== P.p.id) || null; }
+function nextInExtra() { const e = extraIds(); return e ? e.ids.find((id) => firstTry(id) === null && id !== P.p.id) || null : null; }
+const daySummaryReady = () => todaysIds().every((id) => firstTry(id) !== null);
 
 // ---------- screens ----------
 function weekLabel(w) {
@@ -328,19 +472,60 @@ function delta(cur, prev, lowerBetter, fmt) {
   const better = lowerBetter ? cur < prev : cur > prev, same = cur === prev;
   return `<p class="tiny ${same ? "mute" : better ? "good" : "bad"}">${same ? "same as" : better ? "better than" : "worse than"} ${fmt(prev)}</p>`;
 }
+// first answer per puzzle per day, oldest first
+function firstTries(filter) {
+  const out = [];
+  for (const [id, list] of Object.entries(attempts)) {
+    const dates = new Set();
+    for (const a of list) {
+      if (!filter(a) || dates.has(a.date)) continue;
+      dates.add(a.date);
+      out.push({ ...a, id });
+    }
+  }
+  return out.sort((a, b) => (a.ts || 0) - (b.ts || 0));
+}
+// Skill score: first-try rate over your last 25 practice tries of a tactic (optionally only before a date).
+function skillScore(motif, before) {
+  const list = firstTries(isPractice).filter((a) => a.motif === motif && (!before || a.date < before)).slice(-25);
+  return { n: list.length, rate: list.length ? list.filter((a) => a.ok).length / list.length : null };
+}
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many || one + "s"}`;
+function streakLine(st) {
+  if (st.doneToday) {
+    if (st.current === 1 && st.best > 1) return `🔥 Day 1 of a new streak. Your best is ${st.best}.`;
+    return `🔥 ${plural(st.current, "day")} in a row${[7, 30, 100, 365].includes(st.current) ? ". Milestone!" : "."}`;
+  }
+  return "";
+}
 function renderToday() {
-  const ids = todaysIds(), w = stats.weeks[0] || {}, pw = stats.weeks[1] || {};
+  const ids = todaysIds(), st = streakInfo(), w = stats.weeks[0] || {}, pw = stats.weeks[1] || {};
   const states = ids.map((id) => firstTry(id));
-  const done = states.filter((s) => s !== null).length;
+  const done = states.filter((s) => s !== null).length, found = states.filter((s) => s).length;
   const nextId = ids.find((id, i) => states[i] === null);
   const d = new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" });
-  const nDef = ids.filter((id) => byId[id].side === "defence").length;
-  $("#view").innerHTML = `<p class="small mute">${d}</p><h1>Today's ${ids.length}</h1>
-    <p style="margin-top:8px">${nDef} defence, ${ids.length - nDef} attack. From positions in your own games${stats.level && stats.level.harder ? ", plus harder Lichess puzzles" : ""}.</p>
-    <div class="prog" aria-label="${done} of ${ids.length} done">${states.map((s) => `<i class="${s === true ? "ok" : s === false ? "ko" : ""}"></i>`).join("")}</div>
-    <div style="margin-top:18px">${nextId ? `<button class="btn pri" id="go">${done ? `Continue: puzzle ${done + 1}` : "Start puzzle 1"}</button>`
-      : `<p style="font-weight:600">All ${ids.length} done: ${states.filter((s) => s).length} found first try.</p><button class="btn" id="more" style="margin-top:10px">Practise more</button>`}</div>
-    <section class="card"><h2>What's costing you games</h2><p class="small mute" style="margin:2px 0 10px">Tactics opponents used against you, last 4 weeks</p>
+  const rg = reviewGames(), items = reviewItems(rg);
+  const nLi = ids.filter((id) => byId[id].src === "lichess").length;
+  const focus = [...new Set(ids.map((id) => byId[id].motif))].sort((a, b) => weightOf(byId[ids.find((i) => byId[i].motif === b)]) - weightOf(byId[ids.find((i) => byId[i].motif === a)])).slice(0, 2);
+  const train = nextId
+    ? `<section class="card"><div class="row"><h2>Train</h2><span class="small mute">${done} of ${ids.length}</span></div>
+        <p class="small mute" style="margin-top:4px">Focus: ${focus.map(esc).join(", ")}. ${ids.length - nLi} from your games (a week or more old)${nLi ? `, ${nLi} from Lichess` : ""}.</p>
+        <div class="prog" aria-label="${done} of ${ids.length} done">${states.map((s) => `<i class="${s === true ? "ok" : s === false ? "ko" : ""}"></i>`).join("")}</div>
+        <button class="btn pri" id="go" style="margin-top:14px">${done ? `Continue: puzzle ${done + 1}` : "Start"}</button>
+        <p class="tiny mute" style="margin-top:8px">${st.doneToday ? streakLine(st) : `Finish all ${ids.length} to ${st.current ? `make it ${st.current + 1} days in a row` : "start a streak"}.`}</p></section>`
+    : `<section class="card"><div class="row"><h2>Done for today</h2><span class="small mute">${found} of ${ids.length} first try</span></div>
+        <div class="prog">${states.map((s) => `<i class="${s ? "ok" : "ko"}"></i>`).join("")}</div>
+        <p class="small" style="margin-top:10px">${streakLine(st) || `${st.todayCount} of ${st.goal} counted toward your streak (answers shown before a try don't count).`}</p>
+        <a class="btn pri" href="#summary" style="margin-top:12px">See today's summary</a></section>`;
+  const review = rg.length
+    ? `<a class="card link" href="#review"><div class="row"><h3>Review your latest games</h3><span class="chev" aria-hidden="true">›</span></div>
+        <p class="small mute" style="margin-top:2px">${plural(rg.length, "new game")} · ${items.length ? `${plural(items.length, items.length < reviewAll(rg).length ? "key moment" : "moment")} to look at` : "nothing missed or allowed"}</p></a>`
+    : "";
+  $("#view").innerHTML = `<p class="small mute">${d}</p>
+    <div class="row" style="align-items:center"><h1>Today</h1><span class="streak${st.current ? "" : " zero"}" aria-label="${plural(st.current, "day")} in a row">🔥 ${st.current}</span></div>
+    ${weekStrip(st)}
+    ${review}${train}
+    <section class="box"><h3>What's costing you games</h3><p class="small mute" style="margin:2px 0 10px">Tactics opponents used against you, last 4 weeks</p>
       ${(stats.costly || []).map((c) => `<div class="row" style="padding:3px 0"><span>${esc(c.name)}</span><b>${c.count}</b></div>`).join("") || '<p class="mute">Nothing yet.</p>'}</section>
     <div class="grid3">
       <div class="tile"><p class="tiny mute">Spot rate</p><p class="big">${pct(w.spot)}</p>${delta(w.spot, pw.spot, false, pct)}</div>
@@ -349,10 +534,103 @@ function renderToday() {
     </div>
     <p class="tiny mute" style="margin-top:8px">This week so far (${w.games || 0} games) vs last week. Games last analysed ${esc(stats.generated.replace("T", " "))}.${server ? "" : " Answers are saved in this browser only."}</p>`;
   if (nextId) $("#go").onclick = () => startPuzzle(nextId, "day");
-  else $("#more").onclick = () => {
-    const extra = pickDay(5, "9999-12-31").filter((id) => !ids.includes(id));
-    if (extra.length) startPuzzle(extra[0], "extra");
+}
+
+function renderSummary() {
+  const ids = todaysIds(), t = today(), st = streakInfo();
+  if (!daySummaryReady()) { location.hash = "today"; return; }
+  const res = ids.map((id) => ({ id, p: byId[id], ok: firstTry(id) === true }));
+  const found = res.filter((r) => r.ok).length;
+  const prev = firstTries(isTrain).filter((a) => a.date < t && daysBetween(a.date, t) <= 7);
+  const avg = prev.length >= 5 ? prev.filter((a) => a.ok).length / prev.length : null;
+  const motifs = [...new Set(res.map((r) => r.p.motif))];
+  const rows = motifs.map((m) => {
+    const mine = res.filter((r) => r.p.motif === m), before = skillScore(m, t), after = skillScore(m);
+    return { m, got: mine.filter((r) => r.ok).length, of: mine.length, before, after };
+  }).sort((a, b) => a.got / a.of - b.got / b.of || b.of - a.of);
+  const missed = res.filter((r) => !r.ok), missCount = {};
+  for (const r of missed) missCount[r.p.motif] = (missCount[r.p.motif] || 0) + 1;
+  const worst = Object.entries(missCount).sort((a, b) => b[1] - a[1])[0];
+  const lesson = worst ? missed.find((r) => r.p.motif === worst[0]).p : null;
+  const r4 = stats.rolling4 || {}, tg = stats.targets || {};
+  const rg = reviewGames(), items = reviewItems(rg), ex = extraIds();
+  const weakest = Object.keys(stats.weakMotifs || {})[0];
+  const exLeft = ex ? ex.ids.filter((id) => firstTry(id) === null) : [];
+  const tm = addDays(t, 1);
+  const due = [...bank, ...lichess].filter((p) => isDue(p, tm)).length;
+  const repeats = Math.min(due, maxRepeats(ids.length));
+  const skillRow = (r) => {
+    const a = r.after, b = r.before;
+    const trend = a.n < 5 ? `<span class="mute">${plural(a.n, "try", "tries")} so far; a score shows from 5</span>`
+      : `${pct(a.rate)} over your last ${a.n}${b.n >= 5 && b.rate != null ? ` <span class="${a.rate > b.rate ? "good" : a.rate < b.rate ? "bad" : "mute"}">(${a.rate >= b.rate ? "+" : ""}${Math.round((a.rate - b.rate) * 100)})</span>` : ""}`;
+    return `<div class="skill"><span><b>${esc(r.m)}</b><span class="tiny mute" style="display:block">${trend}</span></span><span class="score ${r.got === r.of ? "good" : r.got ? "" : "bad"}">${r.got}/${r.of}</span></div>`;
   };
+  $("#view").innerHTML = `<a class="back" href="#today">‹ Today</a>
+    <p class="small mute">Today's training</p><h1>${found} of ${ids.length} first try</h1>
+    <p style="margin-top:6px">${avg == null ? "Your 7-day average appears after a few days of training." : `Your 7-day average is ${pct(avg)}. ${found / ids.length > avg + 0.05 ? "Better than usual." : found / ids.length < avg - 0.05 ? "A harder day than usual." : "About your usual."}`}</p>
+    <p class="small" style="margin-top:8px">${streakLine(st) || `${st.todayCount} of ${st.goal} counted toward your streak. Answers shown before a try don't count.`}</p>
+    <section class="box"><h3>Skills you trained</h3><p class="tiny mute" style="margin:2px 0 6px">Today's result, and your first-try rate over your last 25 tries of each tactic</p>
+      ${rows.map(skillRow).join("")}</section>
+    ${lesson ? `<section class="card"><p class="tiny mute">Take this with you</p><h3 style="margin-top:2px">${esc(lesson.motif)}</h3>
+      ${lesson.tip ? `<p style="margin-top:6px">${esc(lesson.tip)}</p>` : ""}
+      <button class="btn" id="replay" style="margin-top:12px">Replay the one you missed</button></section>`
+      : `<section class="card"><h3>Clean sheet</h3><p style="margin-top:6px">Every puzzle found on the first try.</p></section>`}
+    <section class="box"><h3>In your real games</h3>
+      <p style="margin-top:6px">You allow <b>${r4.allowedPerGame ?? "–"}</b> tactics per game (last 4 weeks). Target: <b>${tg.allowedPerGame ?? 0.5}</b>.</p>
+      <p class="small mute" style="margin-top:4px">You spot <b>${pct(r4.spot)}</b> of your chances. Target: ${pct(tg.spot ?? 0.7)}. Puzzles train the pattern; these numbers show whether it reaches your games.</p></section>
+    <h3 style="margin-top:18px">What next</h3>
+    <div class="stack">
+      ${rg.length ? `<a class="btn" href="#review">Review your latest games${items.length ? ` · ${plural(items.length, "moment")}` : ""}</a>` : ""}
+      ${exLeft.length ? `<button class="btn" id="extra">Continue: ${esc(ex.motif)} (${exLeft.length} left)</button>`
+        : weakest ? `<button class="btn" id="extra">Train 5 more: ${esc(weakest)}</button>` : ""}
+      <a class="btn pri" href="#today">Done for today</a>
+    </div>
+    <p class="msg small" id="extra-msg"></p>
+    <p class="small mute" style="margin-top:6px">Tomorrow: ${repeats ? `${plural(repeats, "repeat")} due, ` : ""}${Math.max(0, ids.length - repeats)} new. Your newest games are analysed overnight.</p>`;
+  if (lesson) $("#replay").onclick = () => startPuzzle(lesson.id, "extra");
+  const xb = $("#extra");
+  if (xb) xb.onclick = () => {
+    const list = exLeft.length ? exLeft : pickExtra(weakest);
+    if (list.length) startPuzzle(list[0], "extra");
+    else $("#extra-msg").textContent = "No more puzzles on that tactic right now. New ones arrive as you play.";
+  };
+}
+
+let R = null;   // review state
+function renderReview() {
+  if (!R || R.date !== today()) { const games = reviewGames(); R = { date: today(), games, items: reviewItems(games), i: 0, frame: 0 }; }
+  const back = `<a class="back" href="#today">‹ Today</a>`;
+  if (!R.games.length) {
+    $("#view").innerHTML = `${back}<h1>Nothing new</h1><p style="margin-top:8px">You've looked at your latest games. New games are analysed every night.</p>`;
+    return;
+  }
+  if (R.i >= R.items.length) {
+    markReviewed(R.games);
+    const foundT = R.games.flatMap((g) => g.moments.filter((m) => m.type === "spot_found").map((m) => `${esc(m.motif)} (${esc(m.move)})`));
+    const rest = reviewAll(R.games).length - R.items.length;
+    $("#view").innerHTML = `${back}<h1>Review done</h1>
+      <p style="margin-top:8px">${plural(R.games.length, "game")}, ${plural(R.items.length, "moment")}.${foundT.length ? ` You also found ${foundT.length === 1 ? "a tactic" : `${foundT.length} tactics`}: ${foundT.slice(0, 6).join(", ")}${foundT.length > 6 ? "…" : ""}.` : ""}</p>
+      ${rest > 0 ? `<p class="small" style="margin-top:8px">${plural(rest, "smaller moment")} not shown here ${rest === 1 ? "is" : "are"} in the <a href="#games">Games</a> tab.</p>` : ""}
+      <p class="small mute" style="margin-top:8px">These positions come back as training puzzles in a week, once the games have faded from memory.</p>
+      <a class="btn pri" href="#today" style="margin-top:16px">Back to Today</a>`;
+    R = null;
+    return;
+  }
+  const it = R.items[R.i], frames = framesFor(it.p, true), last = R.i === R.items.length - 1;
+  const kind = it.m.type === "guard_allowed" ? `<span class="chip ko">Allowed</span>` : `<span class="chip warn">Missed</span>`;
+  $("#view").innerHTML = `<div class="row">${back}<p class="small" style="font-weight:600">Moment ${R.i + 1} of ${R.items.length}</p></div>
+    <p style="margin-top:6px">${kind} <span class="small mute">&nbsp;${esc(it.m.move)} · vs ${esc(it.g.opp)}</span></p>
+    <h1 style="font-size:34px">${esc(it.p.motif)}</h1>
+    ${stepper(frames, Math.min(R.frame, frames.length - 1), it.p.orient === "black")}
+    <p style="margin-top:12px">${esc(it.p.explain)}</p>
+    ${it.p.tip ? `<p class="small mute" style="margin-top:8px">${esc(it.p.tip)}</p>` : ""}
+    <div class="two" style="margin-top:16px"><button class="btn" id="try">Try it yourself</button>
+      <button class="btn pri" id="nextm">${last ? "Finish review" : "Next moment"}</button></div>
+    <p class="tiny mute" style="margin-top:8px">Review doesn't count toward your streak or skill scores: you remember these games.</p>`;
+  $("#fp").onclick = () => { R.frame = Math.max(0, R.frame - 1); renderReview(); };
+  $("#fn").onclick = () => { R.frame = Math.min(frames.length - 1, R.frame + 1); renderReview(); };
+  $("#try").onclick = () => startPuzzle(it.p.id, "review");
+  $("#nextm").onclick = () => { R.i++; R.frame = 0; renderReview(); window.scrollTo(0, 0); };
 }
 function renderTracker() {
   const g = stats.goal, r4 = stats.rolling4, weeks = stats.weeks.slice(0, 8), months = stats.months;
@@ -367,6 +645,7 @@ function renderTracker() {
     <section class="card"><div class="row"><h2>Goal: ${g.rating} by ${parseDate(g.date).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}</h2><span class="small mute">${daysLeft} days left</span></div>
       <p style="margin-top:8px">Now <b>${g.current ?? "–"}</b>${toGo != null ? `, ${toGo} to go` : ""}. Last 4 weeks: ${g.pacePerWeek != null ? `${g.pacePerWeek > 0 ? "+" : ""}${g.pacePerWeek} a week` : "–"}.</p>
       ${g.projected != null ? `<p class="small mute" style="margin-top:4px">At that pace: about ${g.projected} by the goal date (a straight line, not a prediction).</p>` : ""}</section>
+    ${streakSection()}
     <section class="box"><h3>Last 4 weeks</h3><div class="grid3">
       <div><p class="tiny mute">Spot rate</p><p class="big">${pct(r4.spot)}</p><p class="tiny mute">${r4.found} of ${r4.chances}</p></div>
       <div><p class="tiny mute">Allowed / game</p><p class="big">${r4.allowedPerGame ?? "–"}</p></div>
@@ -394,6 +673,22 @@ function renderTracker() {
   $("#backup").onclick = backupProgress;
   $("#restore").onchange = (e) => restoreProgress(e.target);
 }
+function streakSection() {
+  const st = streakInfo(), weeks = 12, t = today();
+  const monday = addDays(t, -((parseDate(t).getDay() + 6) % 7)), startD = addDays(monday, -7 * (weeks - 1));
+  let cells = "";
+  for (let wk = 0; wk < weeks; wk++) for (let dd = 0; dd < 7; dd++) {
+    const d = addDays(startD, wk * 7 + dd), s = st.status[d];
+    const cls = s === "done" ? "done" : s === "frozen" ? "frozen" : d > t ? "future" : st.count(d) ? "some" : "";
+    cells += `<i class="${cls}" style="grid-column:${wk + 1};grid-row:${dd + 1}" title="${d}"></i>`;
+  }
+  return `<section class="box"><div class="row"><h3>Streak</h3><span class="small mute">${st.freezes ? `❄ ${plural(st.freezes, "freeze")} saved` : "No freezes saved"}</span></div>
+    <div class="grid3"><div><p class="tiny mute">Current</p><p class="big">${st.current}</p></div>
+      <div><p class="tiny mute">Best</p><p class="big">${st.best}</p></div>
+      <div><p class="tiny mute">Today</p><p class="big">${Math.min(st.todayCount, st.goal)}/${st.goal}</p></div></div>
+    <div class="heat" aria-label="Training days, last ${weeks} weeks">${cells}</div>
+    <p class="tiny mute" style="margin-top:8px">A day counts when all ${st.goal} training puzzles get a real try. Every 7 days in a row earns a freeze (you can hold 2); a freeze covers one missed day.</p></section>`;
+}
 function renderGames() {
   $("#view").innerHTML = `<h1>Games</h1><p class="mute" style="margin-top:6px">Every rated rapid game, newest first. Tap one to see its moments.</p>
     <div class="list" style="margin-top:12px"><div class="tiny mute" style="display:grid;grid-template-columns:28px minmax(0,1fr) 54px 70px;gap:8px;padding-bottom:6px;border-bottom:1px solid var(--line)"><span></span><span>Game</span><span style="text-align:right">Spot</span><span style="text-align:right">Allowed</span></div>
@@ -417,8 +712,10 @@ function renderGame(i) {
 
 function route() {
   const h = location.hash.slice(1) || "today";
-  document.querySelectorAll("nav.tabs a").forEach((a) => a.classList.toggle("on", h.startsWith(a.dataset.tab) || (h.startsWith("game-") && a.dataset.tab === "games")));
+  document.querySelectorAll("nav.tabs a").forEach((a) => a.classList.toggle("on", h.startsWith(a.dataset.tab) || (h.startsWith("game-") && a.dataset.tab === "games") || ((h === "summary" || h === "review") && a.dataset.tab === "today")));
   if (h === "puzzle" && P) renderPuzzle();
+  else if (h === "summary") renderSummary();
+  else if (h === "review") renderReview();
   else if (h === "tracker") renderTracker();
   else if (h === "games") renderGames();
   else if (h.startsWith("game-")) renderGame(+h.slice(5));
