@@ -1,4 +1,4 @@
-chess>=1.10
+chess>=1.11.2
 requests>=2.28
 qrcode>=7.4
 zstandard>=0.22
