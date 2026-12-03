@@ -1,0 +1,8 @@
+PuzzleId,FEN,Moves,Rating,RatingDeviation,Popularity,NbPlays,Themes,GameUrl,OpeningTags
+0000D,5rk1/1p3ppp/pq3b2/8/8/1P1Q1N2/P4PPP/3R2K1 w - - 2 27,d3d6 f8d8 d6d8 f6d8,1405,74,96,30875,advantage endgame short,https://lichess.org/F8M8OS71#53,
+000Pw,6k1/5p1p/4p3/4q3/3nN3/2Q3P1/PP3P1P/6K1 w - - 2 37,e4d2 d4e2 g1f1 e2c3,1542,75,92,622,crushing endgame fork short,https://lichess.org/au2lCK5o#73,
+000lC,3r3r/pQNk1ppp/1qnb1n2/1B6/8/8/PPP3PP/3R1R1K w - - 5 19,d1d6 d7d6 b7b6 a7b6,1426,77,94,4569,advantage hangingPiece middlegame short,https://lichess.org/vaqz2bx6#37,
+006yP,6R1/8/Kpk1p3/1p1pP3/6P1/PPP1r3/8/8 b - - 3 40,e3c3 g8c8 c6d7 c8c3,1515,89,80,144,crushing endgame master rookEndgame short skewer,https://lichess.org/vf9MOLH1/black#79,
+0070J,r4rk1/ppq2ppp/2nbp1b1/3p4/3Pn3/2P2N1P/PP3PP1/R1BQRNK1 b - - 4 14,e4f2 g1f2 g6d3 d1d3,1025,91,90,800,advantage hangingPiece middlegame short,https://lichess.org/SHqFVu02/black#27,
+uviK0,4r3/2p4p/5pp1/pk6/3B4/1N5P/1PP2KP1/8 w - - 6 31,d4f6 e8f8 f2e2 f8f6,996,85,89,1110,crushing endgame pin short,https://lichess.org/SgRbioKN#61,
+00bzC,r1r3k1/2p3p1/p2p3p/Pp1Pp3/4P3/3P1p1q/R1Q2P1N/4R1K1 w - - 0 28,g1h1 h3g2,850,77,92,640,mate mateIn1 middlegame oneMove,https://lichess.org/VwQi9pgI#54,

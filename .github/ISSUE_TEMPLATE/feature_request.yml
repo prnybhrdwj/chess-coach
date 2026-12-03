@@ -1,0 +1,11 @@
+name: Idea
+description: Suggest a new tactic detector, puzzle feature or improvement.
+labels: ["idea"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would it help you do?
+      description: The problem first, then any solution you have in mind.
+    validations:
+      required: true

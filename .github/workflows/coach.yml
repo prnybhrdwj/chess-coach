@@ -1,0 +1,116 @@
+# Runs the coach on GitHub's servers, so your computer can stay off.
+# Every night: fetch new Chess.com games, analyse them with Stockfish, rebuild the puzzles,
+# and publish the phone app to GitHub Pages. Saved games and engine results live on the
+# `coach-data` branch, which this workflow overwrites each run (one commit, so it never grows).
+name: Update coach
+
+on:
+  schedule:
+    - cron: "0 0 * * *" # 00:00 UTC (05:30 in India). GitHub may start scheduled runs a little late.
+  workflow_dispatch:
+    inputs:
+      lichess:
+        description: "Also download Lichess puzzles for harder practice (about 5 extra minutes)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coach
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: write # push to the coach-data branch
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Restore saved games and engine results
+        run: |
+          if git fetch --depth=1 origin coach-data 2>/dev/null; then
+            git archive FETCH_HEAD data | tar -x
+            ls -l data
+          else
+            echo "No coach-data branch yet. This first run analyses about 100 games and takes longer."
+          fi
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Python packages
+        run: |
+          pip install -r requirements.txt
+          pip install --ignore-requires-python chess-puzzler
+
+      - name: Install Stockfish 17.1
+        run: |
+          curl -fsSL -o sf.tar https://github.com/official-stockfish/Stockfish/releases/download/sf_17.1/stockfish-ubuntu-x86-64-avx2.tar
+          tar -xf sf.tar && rm sf.tar
+          echo "SF=$PWD/stockfish/stockfish-ubuntu-x86-64-avx2" >> "$GITHUB_ENV"
+
+      - name: Check that Chess.com answers from GitHub
+        run: |
+          USER_NAME=$(python -c 'import json; print(json.load(open("config.json"))["user"])')
+          CODE=$(curl -s -o /dev/null -w "%{http_code}" \
+            -A "chess-coach/0.1 (+https://github.com/${GITHUB_REPOSITORY}; username: ${USER_NAME})" \
+            "https://api.chess.com/pub/player/${USER_NAME,,}/games/archives")
+          if [ "$CODE" = "200" ]; then
+            echo "Chess.com API reachable from GitHub (HTTP 200)." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::Chess.com answered HTTP $CODE from GitHub's servers. The coach keeps your existing puzzles; see the README's troubleshooting section."
+            echo "Chess.com API answered HTTP $CODE from GitHub's servers." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Fetch and analyse new games
+        run: python pipeline/diagnose.py --stockfish "$SF"
+
+      - name: Download Lichess puzzles
+        if: ${{ inputs.lichess }}
+        run: python pipeline/lichess_bank.py --download
+
+      - name: Build the app's data
+        run: |
+          python pipeline/build_app.py --stockfish "$SF"
+          node tests/check_app_data.mjs app/data
+
+      - name: Save games and engine results to the coach-data branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tmp=$(mktemp -d)
+          mkdir "$tmp/data"
+          for f in games.json engine_cache.sqlite lichess_bank.json; do
+            [ -f "data/$f" ] && cp "data/$f" "$tmp/data/"
+          done
+          printf '%s\n' "Saved by the Update coach workflow: your Chess.com games and cached Stockfish results." \
+            "This branch is overwritten on every run. Delete it to start from scratch." > "$tmp/README.md"
+          cd "$tmp"
+          git init -q -b coach-data
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -qm "Coach data, $(date -u +%Y-%m-%d)"
+          git push -qf "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" coach-data
+
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: app
+
+  deploy:
+    needs: update
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

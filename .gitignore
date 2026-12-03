@@ -1,0 +1,22 @@
+# Your data: games, engine cache, puzzle answers (the GitHub workflow keeps these on the coach-data branch)
+data/
+output/
+logs/
+app/data/
+
+# Personal labels from the eval tools
+eval/*.json
+eval/review*.html
+!eval/review_template.html
+eval/eval_report.md
+
+# Tools and caches
+.venv/
+engine/
+stockfish/
+__pycache__/
+*.pyc
+.DS_Store
+
+# Personal documents
+*.docx

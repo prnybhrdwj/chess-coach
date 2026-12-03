@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Coach review</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Sofia+Sans+Condensed:wght@700;800&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: an arbiter's scoresheet - terse, exact, nothing decorative.
+   IDEA: a tournament scoresheet clipped to a board: one position, one verdict, next.
+   PICTURE: the board itself, large, with the coach's arrows; you step through the line.
+   COLOUR and TYPE: walnut board on white (night: slate); ink-black controls; green/red/amber only for verdicts. Sofia Sans Condensed titles, Instrument Sans text.
+   LAYOUT: phone first - progress, title, board, steps, verdict buttons; board left / sheet right above 900px. */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#121417);--ink:light-dark(#16181b,#eceef1);--mute:light-dark(#5f6670,#9aa1aa);--line:light-dark(#e3e5e8,#2a2e34);--card:light-dark(#f6f7f8,#1a1d21);--lt:#f0d9b5;--dk:#b58863;--go:#2f9e44;--no:#e03131;--hm:#f08c00;--acc:light-dark(#16181b,#eceef1);--acc-ink:light-dark(#fff,#121417)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Instrument Sans",system-ui,sans-serif;overflow-x:clip}
+.wrap{max-width:1120px;margin:0 auto;padding:16px max(4vw,14px) 40px}
+header{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 16px;margin-bottom:12px}
+h1{font:800 clamp(26px,5vw,40px)/1.05 "Sofia Sans Condensed",sans-serif;margin:0;text-wrap:balance}
+.prog{flex:1 1 220px;display:flex;align-items:center;gap:10px;color:var(--mute);font-size:14px}
+.bar{flex:1;height:6px;background:var(--line);border-radius:3px;overflow:hidden}.bar i{display:block;height:100%;background:var(--ink);width:0;transition:width .3s}
+details.help{margin:0 0 14px;font-size:15px;color:var(--mute)}details.help summary{cursor:pointer;color:var(--ink);font-weight:600}
+details.help ul{margin:6px 0 0;padding-left:20px}
+.grid{display:grid;gap:18px 28px;grid-template-columns:minmax(0,1fr)}
+@media(min-width:900px){.grid{grid-template-columns:minmax(0,520px) minmax(0,1fr)}}
+.board{width:100%;max-width:520px;aspect-ratio:1;border-radius:6px;overflow:hidden;box-shadow:0 1px 0 var(--line),0 8px 24px rgba(0,0,0,.12)}
+.board svg{display:block;width:100%;height:100%}
+.steps{display:flex;align-items:center;gap:8px;margin-top:10px;max-width:520px}
+.steps .cap{flex:1;font-size:15px;min-height:2.6em;display:flex;align-items:center}
+.dots{display:flex;gap:5px;justify-content:center;margin-top:6px;max-width:520px}.dots b{width:7px;height:7px;border-radius:50%;background:var(--line)}.dots b.on{background:var(--ink)}
+button{font:inherit;cursor:pointer;border-radius:10px;min-height:44px;padding:0 14px;border:1px solid var(--line);background:var(--card);color:var(--ink)}
+button:focus-visible,input:focus-visible{outline:3px solid var(--hm);outline-offset:2px}
+button:disabled{opacity:.4;cursor:default}
+.kind{font:700 14px/1 "Instrument Sans",sans-serif;color:var(--mute);margin:0 0 6px}
+h2{font:800 clamp(24px,4vw,32px)/1.05 "Sofia Sans Condensed",sans-serif;margin:0 0 8px;text-wrap:balance}
+.sum{margin:0 0 6px}.meta{font-size:14px;color:var(--mute);margin:0 0 16px}.meta a{color:inherit}
+.q{font-weight:600;margin:0 0 8px}
+.verdicts{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+.verdicts button{text-align:left;padding:10px 14px;line-height:1.3;border-width:2px}
+.verdicts button small{display:block;color:var(--mute);font-size:13px}
+.verdicts button.sel[data-v=good],.verdicts button.sel[data-v=fine]{border-color:var(--go);background:color-mix(in srgb,var(--go) 14%,var(--card))}
+.verdicts button.sel[data-v=not],.verdicts button.sel[data-v=miss]{border-color:var(--no);background:color-mix(in srgb,var(--no) 12%,var(--card))}
+.verdicts button.sel[data-v=motif],.verdicts button.sel[data-v=unsure]{border-color:var(--hm);background:color-mix(in srgb,var(--hm) 14%,var(--card))}
+label.note{display:block;margin:12px 0 0;font-size:14px;color:var(--mute)}
+label.note input{display:block;width:100%;margin-top:4px;font:16px "Instrument Sans",sans-serif;padding:10px 12px;border-radius:10px;border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+.nav{display:flex;flex-wrap:wrap;gap:8px;margin-top:18px}.nav .pri{background:var(--acc);color:var(--acc-ink);border-color:var(--acc)}
+.status{font-size:13px;color:var(--mute);margin-top:10px;min-height:1.4em}
+.done{padding:18px;border-radius:12px;background:var(--card);margin-bottom:16px;display:none}.done.on{display:block}
+@media(prefers-reduced-motion:reduce){.bar i{transition:none}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Is the coach right?</h1>
+    <div class="prog"><span id="count">0 of 0 reviewed</span><div class="bar"><i id="fill"></i></div></div>
+  </header>
+  <details class="help">
+    <summary>What you're judging</summary>
+    <ul>
+      <li><b>Missed / Allowed / Found tactic:</b> is the line a real, short tactic you'd want as a lesson? Is the motif name right?</li>
+      <li><b>Skipped mistake:</b> the coach saw a big engine drop but found no short tactic. Was there one it should have caught?</li>
+      <li>Use ◀ ▶ under the board (or the arrow keys) to step through the line. Green = the good move, red = what was played, orange = how the opponent punishes it, grey = the other side's replies.</li>
+      <li><b>Unclassified:</b> the coach found a real swing but can't name the idea. If it's real, pick "Real, wrong name" and type the name from your tactics list.</li>
+      <li>Not sure? Say so. "Not sure" is a useful answer. A one-line note helps most when you disagree; notes can be checked against a deeper engine search later.</li>
+    </ul>
+  </details>
+  <div class="done" id="done"><b>All done.</b> Download your answers and run <code>python eval/score_labels.py labels.json</code>. <button id="dl">Download labels.json</button></div>
+  <div class="grid">
+    <div>
+      <div class="board" id="board" role="img" aria-label="Chess position"></div>
+      <div class="steps"><button id="sPrev" aria-label="Previous step">◀</button><div class="cap" id="cap"></div><button id="sNext" aria-label="Next step">▶</button></div>
+      <div class="dots" id="dots"></div>
+    </div>
+    <div>
+      <p class="kind" id="kind"></p>
+      <h2 id="title"></h2>
+      <p class="sum" id="sum"></p>
+      <p class="meta" id="meta"></p>
+      <p class="q" id="q"></p>
+      <div class="verdicts" id="verdicts"></div>
+      <label class="note">Note (optional)<input id="note" maxlength="300" placeholder="e.g. it's really a pin, not a fork"></label>
+      <div class="nav"><button id="iPrev">← Previous</button><button id="iNext">Next →</button><button class="pri" id="iTodo">Next unanswered</button></div>
+      <div class="status" id="status">Connecting to saved answers…</div>
+    </div>
+  </div>
+</div>
+<svg width="0" height="0" style="position:absolute"><defs><!--PIECES--></defs></svg>
+<script>
+{
+const ITEMS = /*ITEMS*/[];
+const NAMES = {p:"pawn",n:"knight",b:"bishop",r:"rook",q:"queen",k:"king"};
+const Q = {
+  flagged: {ask: "Is this a real tactic, with the right name?", opts: [
+    ["good", "Yes, real tactic", "and the motif name fits"], ["motif", "Real, wrong name", "say which in the note"],
+    ["not", "Not a tactic", "slow, unclear or wrong"], ["unsure", "Not sure", ""]]},
+  other: {ask: "Was there a short tactic here that the coach should teach?", opts: [
+    ["fine", "No, right to skip", "positional, endgame or long"], ["miss", "Yes, it missed one", "say what in the note"],
+    ["unsure", "Not sure", ""]]}
+};
+const $ = id => document.getElementById(id);
+const labels = {};
+let idx = 0, frame = 0, db = null, saving = false;
+
+function sqXY(name, flip) {
+  const f = name.charCodeAt(0) - 97, r = +name[1] - 1;
+  return flip ? [(7 - f) * 45, r * 45] : [f * 45, (7 - r) * 45];
+}
+function boardSVG(fr, flip) {
+  const rows = fr.fen.split(" ")[0].split("/");
+  let s = '<svg viewBox="0 0 360 360" xmlns="http://www.w3.org/2000/svg">';
+  for (let r = 0; r < 8; r++) for (let f = 0; f < 8; f++) {
+    const x = (flip ? 7 - f : f) * 45, y = (flip ? r : 7 - r) * 45;
+    s += `<rect x="${x}" y="${y}" width="45" height="45" style="fill:${(f + r) % 2 ? "var(--lt)" : "var(--dk)"}"/>`;
+  }
+  if (fr.last) for (const n of fr.last) { const [x, y] = sqXY(n, flip); s += `<rect x="${x}" y="${y}" width="45" height="45" fill="rgba(255,214,10,.42)"/>`; }
+  for (let i = 0; i < 8; i++) {
+    const file = String.fromCharCode(97 + (flip ? 7 - i : i)), rank = flip ? i + 1 : 8 - i;
+    s += `<text x="${i * 45 + 41}" y="357" font-size="8" text-anchor="end" style="fill:${i % 2 ? "var(--dk)" : "var(--lt)"}" font-family="sans-serif">${file}</text>`;
+    s += `<text x="2" y="${i * 45 + 10}" font-size="8" style="fill:${i % 2 ? "var(--lt)" : "var(--dk)"}" font-family="sans-serif">${rank}</text>`;
+  }
+  rows.forEach((row, ri) => {
+    let fi = 0;
+    for (const ch of row) {
+      if (/[1-8]/.test(ch)) { fi += +ch; continue; }
+      const low = ch.toLowerCase(); if (!NAMES[low]) { fi++; continue; }
+      const name = String.fromCharCode(97 + fi) + (8 - ri), [x, y] = sqXY(name, flip);
+      s += `<use href="#${ch === low ? "black" : "white"}-${NAMES[low]}" transform="translate(${x},${y})"/>`;
+      fi++;
+    }
+  });
+  for (const [a, b, col] of fr.arrows) {
+    const [x1, y1] = sqXY(a, flip).map(v => v + 22.5), [x2, y2] = sqXY(b, flip).map(v => v + 22.5);
+    const dx = x2 - x1, dy = y2 - y1, L = Math.hypot(dx, dy) || 1, ux = dx / L, uy = dy / L, H = 17;
+    const tx = x2 - ux * 6, ty = y2 - uy * 6, bx = tx - ux * H, by = ty - uy * H;
+    s += `<g opacity=".82"><line x1="${x1}" y1="${y1}" x2="${bx}" y2="${by}" stroke="${col}" stroke-width="8" stroke-linecap="round"/>`;
+    s += `<polygon points="${tx},${ty} ${bx - uy * 10},${by + ux * 10} ${bx + uy * 10},${by - ux * 10}" fill="${col}"/></g>`;
+  }
+  return s + "</svg>";
+}
+
+function renderBoard() {
+  const it = ITEMS[idx], fr = it.frames[frame];
+  $("board").innerHTML = boardSVG(fr, it.orient === "black");
+  $("cap").textContent = (frame ? `Step ${frame}: ` : "") + fr.caption;
+  $("sPrev").disabled = frame === 0; $("sNext").disabled = frame === it.frames.length - 1;
+  $("dots").innerHTML = it.frames.map((_, i) => `<b class="${i === frame ? "on" : ""}"></b>`).join("");
+}
+function renderVerdicts() {
+  const it = ITEMS[idx], q = Q[it.question], cur = labels[it.id] || {};
+  $("q").textContent = q.ask;
+  $("verdicts").innerHTML = q.opts.map(([v, t, sub]) =>
+    `<button data-v="${v}" class="${cur.label === v ? "sel" : ""}">${t}${sub ? `<small>${sub}</small>` : ""}</button>`).join("");
+  if (document.activeElement !== $("note")) $("note").value = cur.note || "";
+}
+function renderProgress() {
+  const n = ITEMS.filter(i => labels[i.id] && labels[i.id].label).length;
+  $("count").textContent = `${n} of ${ITEMS.length} reviewed`;
+  $("fill").style.width = (100 * n / ITEMS.length) + "%";
+  $("done").classList.toggle("on", n === ITEMS.length);
+}
+function render() {
+  const it = ITEMS[idx];
+  $("kind").textContent = `${idx + 1} / ${ITEMS.length} · ${it.type_label}`;
+  $("title").textContent = it.question === "other" ? `${it.move_label} ${it.type_label}` : `${it.move_label} ${it.motif}`;
+  $("sum").textContent = it.summary;
+  const meta = $("meta"); meta.textContent = `vs ${it.opponent} · you were ${it.orient} · `;
+  if (/^https:\/\//.test(it.game_url)) { const a = document.createElement("a"); a.href = it.game_url; a.textContent = "open game"; a.target = "_blank"; a.rel = "noopener"; meta.appendChild(a); }
+  $("iPrev").disabled = idx === 0; $("iNext").disabled = idx === ITEMS.length - 1;
+  renderBoard(); renderVerdicts(); renderProgress();
+}
+function go(i) { idx = Math.max(0, Math.min(ITEMS.length - 1, i)); frame = 0; render(); }
+function nextTodo() {
+  for (let k = 1; k <= ITEMS.length; k++) { const j = (idx + k) % ITEMS.length; if (!(labels[ITEMS[j].id] || {}).label) return go(j); }
+  renderProgress();
+}
+
+async function save(it, body) {
+  labels[it.id] = body; renderProgress();
+  if (!db) { try { localStorage.setItem("coach-labels", JSON.stringify(labels)); } catch (e) {} return; }
+  saving = true; $("status").textContent = "Saving…";
+  try { await db.doc("labels/" + it.id).set(body); $("status").textContent = "Saved."; }
+  catch (e) { $("status").textContent = "Couldn't save (" + (e && e.code || "error") + "). Your answer is kept on this page for now."; }
+  saving = false;
+}
+
+$("verdicts").addEventListener("click", async e => {
+  const b = e.target.closest("button[data-v]"); if (!b || saving) return;
+  const it = ITEMS[idx];
+  await save(it, {label: b.dataset.v, note: $("note").value.trim(), type: it.type, motif: it.motif, at: new Date().toISOString()});
+  renderVerdicts();
+  setTimeout(nextTodo, 300);
+});
+$("note").addEventListener("change", () => {
+  const it = ITEMS[idx], cur = labels[it.id];
+  if (cur && cur.label && cur.note !== $("note").value.trim()) save(it, {...cur, note: $("note").value.trim(), at: new Date().toISOString()});
+});
+$("sPrev").onclick = () => { if (frame > 0) { frame--; renderBoard(); } };
+$("sNext").onclick = () => { if (frame < ITEMS[idx].frames.length - 1) { frame++; renderBoard(); } };
+$("iPrev").onclick = () => go(idx - 1);
+$("iNext").onclick = () => go(idx + 1);
+$("iTodo").onclick = nextTodo;
+document.addEventListener("keydown", e => {
+  if (e.target.tagName === "INPUT") return;
+  if (e.key === "ArrowRight") $("sNext").click();
+  if (e.key === "ArrowLeft") $("sPrev").click();
+});
+
+render();
+
+(async () => {
+  const timer = setTimeout(() => { $("status").textContent = "Saved answers can't be reached yet. You can keep going; answers save when the connection is back."; }, 10000);
+  for (let t = 0; t < 30 && !(window.claude && window.claude.use); t++) await new Promise(r => setTimeout(r, 100));
+  try { db = window.claude && window.claude.use ? await window.claude.use("db") : null; } catch (e) { db = null; }
+  if (!db) {
+    clearTimeout(timer);
+    try { Object.assign(labels, JSON.parse(localStorage.getItem("coach-labels") || "{}")); } catch (e) {}
+    $("status").textContent = "Answers are kept in this browser. Download labels.json when you finish.";
+    render(); return;
+  }
+  db.collection("labels").onSnapshot(snap => {
+    for (const d of snap.docs) { const v = d.data(); if (v && typeof v.label === "string") labels[d.id] = v; }
+    if (!snap.metadata.fromCache) { clearTimeout(timer); if (!saving) $("status").textContent = "Answers save automatically."; }
+    renderVerdicts(); renderProgress();
+  }, err => { clearTimeout(timer); $("status").textContent = "Saved answers unavailable (" + err.code + ")."; });
+})();
+}
+</script>
+<script>
+document.getElementById("dl").onclick = () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(labels, null, 1)], { type: "application/json" }));
+  a.download = "labels.json";
+  a.click();
+};
+</script>
+</body>
+</html>

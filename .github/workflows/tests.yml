@@ -1,0 +1,47 @@
+# Runs on every push and pull request: known-position tests, then the full pipeline on
+# four fixture games (no network needed), then a check that every puzzle it builds plays legally.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install Python packages
+        run: |
+          pip install -r requirements.txt
+          pip install --ignore-requires-python chess-puzzler
+
+      - name: Install Stockfish 17.1
+        run: |
+          curl -fsSL -o sf.tar https://github.com/official-stockfish/Stockfish/releases/download/sf_17.1/stockfish-ubuntu-x86-64-avx2.tar
+          tar -xf sf.tar && rm sf.tar
+          echo "SF=$PWD/stockfish/stockfish-ubuntu-x86-64-avx2" >> "$GITHUB_ENV"
+
+      - name: Known positions
+        run: python tests/known_cases.py "$SF"
+
+      - name: Full pipeline on fixture games
+        run: |
+          mkdir -p data
+          python -c "import json; g = json.load(open('tests/fixture_games.json'))['games']; json.dump({'user': 'TestPlayer', 'games': g}, open('data/games.json', 'w'))"
+          python pipeline/diagnose.py --user TestPlayer --offline --stockfish "$SF"
+          python pipeline/build_app.py --stockfish "$SF"
+
+      - name: Every puzzle plays legally
+        run: node tests/check_app_data.mjs app/data

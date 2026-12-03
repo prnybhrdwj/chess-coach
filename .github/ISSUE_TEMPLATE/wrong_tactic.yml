@@ -1,0 +1,38 @@
+name: Wrong tactic
+description: The coach flagged something that isn't a tactic, named it wrong, or missed one.
+title: "Wrong tactic: "
+labels: ["detection"]
+body:
+  - type: markdown
+    attributes:
+      value: Thanks! A game link and move number are all we need to reproduce it. Each confirmed report becomes a test case.
+  - type: input
+    id: game
+    attributes:
+      label: Chess.com game link
+      placeholder: https://www.chess.com/game/live/123456789
+    validations:
+      required: true
+  - type: input
+    id: move
+    attributes:
+      label: Move number and side
+      placeholder: "27, White"
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What went wrong?
+      options:
+        - Flagged a tactic that isn't one
+        - Right moment, wrong tactic name
+        - Missed a tactic
+        - The puzzle's answer is wrong or doesn't play
+    validations:
+      required: true
+  - type: textarea
+    id: detail
+    attributes:
+      label: What should it say?
+      placeholder: "e.g. 14...Bxf2+ forks the king and the rook on e1."

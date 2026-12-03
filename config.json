@@ -1,0 +1,11 @@
+{
+  "user": "cpt_hannibal",
+  "timezone": "Asia/Kolkata",
+  "goal_rating": 1500,
+  "goal_date": "2026-12-31",
+  "puzzles_per_day": 10,
+  "harder_when": {
+    "spot_rate": 0.7,
+    "allowed_per_game": 0.5
+  }
+}
