@@ -6,6 +6,7 @@
   "puzzles_per_day": 10,
   "cool_off_days": 7,
   "lichess_per_day": 4,
+  "only_move_gap": 0.3,
   "harder_when": {
     "spot_rate": 0.7,
     "allowed_per_game": 0.5

@@ -224,6 +224,25 @@ class Engine:
             self.db.commit()
         return val
 
+    def pair(self, board: chess.Board, depth: int) -> list:
+        """The two best moves for the side to move: [{'uci', 'cp', 'mate'}] from the mover's view (cached)."""
+        key = f"p{depth}|{board.fen()}"
+        row = self.db.execute("SELECT val FROM cache WHERE key=?", (key,)).fetchone()
+        if row:
+            return json.loads(row[0])
+        out = []
+        if not board.is_game_over(claim_draw=False):
+            for info in self.eng.analyse(board, chess.engine.Limit(depth=depth), multipv=2):
+                if not info.get("pv"):
+                    continue
+                sc = info["score"].pov(board.turn)
+                out.append({"uci": info["pv"][0].uci(), "cp": sc.score(), "mate": sc.mate()})
+        self.db.execute("INSERT OR REPLACE INTO cache VALUES (?, ?)", (key, json.dumps(out)))
+        self.calls += 1
+        if self.calls % 50 == 0:
+            self.db.commit()
+        return out
+
     def close(self) -> None:
         self.db.commit()
         self.db.close()

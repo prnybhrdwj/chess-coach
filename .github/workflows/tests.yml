@@ -37,6 +37,9 @@ jobs:
       - name: Known positions
         run: python tests/known_cases.py "$SF"
 
+      - name: Puzzle quality gate
+        run: python tests/puzzle_quality.py "$SF"
+
       - name: Full pipeline on fixture games
         run: |
           mkdir -p data

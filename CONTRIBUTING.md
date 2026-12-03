@@ -21,6 +21,7 @@ You also need a Stockfish binary. `bash run.sh` downloads Stockfish 17.1 on macO
 
 ```bash
 python tests/known_cases.py /path/to/stockfish     # positions with known answers
+python tests/puzzle_quality.py /path/to/stockfish  # puzzles the quality gate must keep or drop
 node tests/check_app_data.mjs app/data             # every puzzle in the app plays legally
 ```
 
@@ -33,11 +34,14 @@ The [Tests workflow](.github/workflows/tests.yml) runs both on every pull reques
 | `pipeline/diagnose.py` | Fetches games, runs Stockfish and finds missed or allowed tactics. Detection thresholds are at the top of the file. |
 | `pipeline/motifs.py` | Detectors the Lichess tagger doesn't cover: quiet moves, overloading, stalemate traps, pawn endings… |
 | `pipeline/build_app.py` | Turns moments into puzzles and stats (`app/data/*.json`). |
+| `pipeline/quality.py` | The puzzle quality gate (only-move rule). |
 | `pipeline/lichess_bank.py` | Optional Lichess puzzle bank for harder practice. |
 | `pipeline/serve.py` | Small local server for using the app from a phone on home Wi-Fi. |
 | `app/` | The phone web app: plain HTML and JavaScript modules, no build step. |
-| `eval/` | Labelling tools for measuring precision and recall. |
+| `eval/` | Labelling tools for measuring precision and recall; `flags.py` checks puzzle reports. |
 | `.github/workflows/coach.yml` | The nightly GitHub job that analyses games and publishes the app. |
+
+Using an AI coding agent? Point it at [AGENTS.md](AGENTS.md) first.
 
 ## Guidelines
 

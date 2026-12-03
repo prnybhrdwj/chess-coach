@@ -20,12 +20,16 @@ from pathlib import Path
 
 import chess
 import chess.engine
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import diagnose  # noqa: E402  (cached engine)
+import quality  # noqa: E402
 import chess.pgn
 
 ROOT = Path(__file__).resolve().parent.parent
 APPDATA = ROOT / "app" / "data"
 CONFIG = ROOT / "config.json"
-DEFAULT_CONFIG = {"user": "", "timezone": "", "cool_off_days": 7, "lichess_per_day": 4, "goal_rating": 1500, "goal_date": "2026-12-31", "puzzles_per_day": 10,
+DEFAULT_CONFIG = {"user": "", "timezone": "", "cool_off_days": 7, "lichess_per_day": 4, "only_move_gap": 0.3, "goal_rating": 1500, "goal_date": "2026-12-31", "puzzles_per_day": 10,
                   "harder_when": {"spot_rate": 0.70, "allowed_per_game": 0.5}}
 
 TIPS = {
@@ -73,6 +77,35 @@ def gain_text(m: dict) -> str:
     return {"mate": f"mate in {m.get('mate_in')}", "material": f"wins {m.get('gain')} points of material",
             "pawn_ending": "trades into a won pawn ending", "promotion": "gets the passed pawn through",
             "stalemate_trick": "forces stalemate", "perpetual": "forces a draw by perpetual check"}.get(m["kind"], "")
+
+
+def reason_kind(reason: str) -> str:
+    if reason.startswith("engine prefers"):
+        return "not the engine's best move"
+    if "nearly as good" in reason or "also win" in reason:
+        return "several moves win"
+    return reason
+
+
+def shorten(p: dict, solution: list, engine) -> dict:
+    """A shortened line needs a new explanation: the moves, then where that leaves the solver."""
+    b = chess.Board(p["fen"])
+    solver = b.turn
+    san = []
+    for u in solution:
+        mv = chess.Move.from_uci(u)
+        san.append(b.san(mv))
+        b.push(mv)
+    ev = engine.eval(b, diagnose.DEEP_DEPTH)
+    side = "White" if solver == chess.WHITE else "Black"
+    if ev.get("mate") is not None and (ev["mate"] > 0) == (solver == chess.WHITE):
+        outcome = f"{side} has a forced mate"
+    else:
+        cp = (ev.get("cp") or 0) * (1 if solver == chess.WHITE else -1)
+        outcome = f"{side} is winning (about +{cp / 100:.1f} by the engine's count)" if cp >= 200 else f"{side} is better ({cp / 100:+.1f})"
+    tail = p["explain"].split(". ", 1)[1] if ". " in p["explain"] else ""
+    return {**p, "solution": solution, "mateAny": p.get("mateAny") and len(solution) == 1,
+            "explain": f"{' '.join(san)}: {outcome}.{' ' + tail if tail else ''}"}
 
 
 def accept_moves(engine, fen: str, best: str) -> list:
@@ -202,6 +235,8 @@ def build_stats(results: list, cfg: dict) -> dict:
         "weakMotifs": dict(weak.most_common()),
         "weakLichess": lichess_weights(weak),
         "lichessAlias": LICHESS_ALIAS,
+        # Where puzzle reports go: the GitHub repo this runs in (set by GitHub Actions), or "repo" in config.json.
+        "repo": os.environ.get("GITHUB_REPOSITORY") or cfg.get("repo", ""),
         "costly": [{"name": k, "count": v} for k, v in costly.most_common(3)],
         "rolling4": roll,
         "weeks": [{"start": k.isoformat(), "end": (k + timedelta(days=6)).isoformat(), **agg(v)}
@@ -276,30 +311,44 @@ def main() -> None:
         time.tzset()
     d = json.loads((ROOT / "output" / "moments.json").read_text())
     games_raw = {g["url"]: g for g in json.loads((ROOT / "data" / "games.json").read_text())["games"]}
-    engine = None
-    if args.stockfish:
-        engine = chess.engine.SimpleEngine.popen_uci(args.stockfish)
-    bank = []
+    engine = diagnose.Engine(diagnose.find_stockfish(args.stockfish), max(1, (os.cpu_count() or 2) - 1)) if args.stockfish else None
+    bank, gate_log = [], Counter()
     try:
         for g in d["games"]:
             raw = games_raw.get(g["url"])
             nodes = list(chess.pgn.read_game(io.StringIO(raw["pgn"])).mainline()) if raw else []
             for m in g["moments"]:
-                p = puzzle_from_moment(m, g, nodes, engine)
-                if p:
-                    bank.append(p)
+                p = puzzle_from_moment(m, g, nodes, engine.eng if engine else None)
+                if not p:
+                    continue
+                if engine and p["kind"] != "stalemate":
+                    verdict = quality.gate(engine, p["fen"], p["solution"], first_gap=cfg["only_move_gap"])
+                    if not verdict["keep"]:
+                        gate_log["dropped"] += 1
+                        gate_log["drop: " + reason_kind(verdict["reason"])] += 1
+                        continue
+                    if verdict["cut_at"] is not None:
+                        gate_log["shortened"] += 1
+                        p = shorten(p, verdict["solution"], engine)
+                    else:
+                        gate_log["kept"] += 1
+                bank.append(p)
     finally:
         if engine:
-            engine.quit()
+            engine.close()
     APPDATA.mkdir(parents=True, exist_ok=True)
     (APPDATA / "bank.json").write_text(json.dumps(bank))
     stats = build_stats(d["games"], cfg)
+    stats["quality"] = {"onlyMoveGap": cfg["only_move_gap"], **dict(gate_log)}
     (APPDATA / "stats.json").write_text(json.dumps(stats))
     li = lichess_puzzles(stats["goal"]["current"])
     (APPDATA / "lichess.json").write_text(json.dumps(li))
     sides = Counter(p["side"] for p in bank)
     print(f"App data: {len(bank)} puzzles from your games ({sides['defence']} defence, {sides['attack']} attack), "
           f"{len(li)} Lichess puzzles, {len(d['games'])} games.")
+    if gate_log:
+        print(f"Quality gate: {gate_log['kept']} kept, {gate_log['shortened']} shortened, {gate_log['dropped']} dropped "
+              f"(first-move gap {cfg['only_move_gap']}).")
 
 
 if __name__ == "__main__":

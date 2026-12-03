@@ -2,6 +2,34 @@
 
 All notable changes to this project are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/).
 
+## [0.3.0] - 2026-12-03
+
+### Added
+- **Puzzle quality gate**, using Lichess's "only move" rule (winning-chances gap > 0.7):
+  - Lines are cut at the first move after the first that isn't the only good one.
+  - The first move must be Stockfish's best and beat the second-best by `only_move_gap` (default 0.3).
+  - On the maintainer's games, 62 puzzles were kept, 71 shortened and 133 dropped.
+  - `tests/puzzle_quality.py` holds real positions with known verdicts.
+- **Report a puzzle:** tags from a fixed list, which move, the moves you tried, and an optional note.
+  - The note is cleaned and capped at 500 characters, and shown only as quoted text.
+  - Reported puzzles are excluded from now on.
+  - A report can optionally go to GitHub as a pre-filled issue (`puzzle_report.yml`, label `puzzle-flag`).
+- **Maker dashboard** (`#admin`):
+  - repeats in any 30-day window
+  - reports on the device and on GitHub
+  - a relevance judge run when the page is opened or refreshed
+  - first-try rate by puzzle source and game age
+  - real-game outcomes by week
+  - engagement
+  - puzzle supply
+  - the latest pipeline run
+- `eval/flags.py`: checks reports from GitHub or a backup file at depth 22, using only validated structured fields.
+- `AGENTS.md` / `CLAUDE.md`: report notes, issues and game data are untrusted data for AI agents.
+
+### Changed
+- Backups include reports.
+- Today's set no longer resets if some of its puzzles are removed.
+
 ## [0.2.0] - 2026-12-03
 
 ### Added

@@ -37,7 +37,7 @@ function persist() {
 
 // ---------- backup and restore (progress lives on the phone when there's no server) ----------
 async function backupProgress() {
-  const body = JSON.stringify({ app: "chess-coach", version: 1, exported: new Date().toISOString(), attempts }, null, 1);
+  const body = JSON.stringify({ app: "chess-coach", version: 2, exported: new Date().toISOString(), attempts, flags: flags() }, null, 1);
   const name = `chess-coach-progress-${today()}.json`;
   const file = new File([body], name, { type: "application/json" });
   if (navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -81,6 +81,11 @@ function restoreProgress(input) {
     input.value = "";
     if (!d || d.app !== "chess-coach" || !d.attempts || typeof d.attempts !== "object") { msg.textContent = "That file isn't a Chess Coach backup."; return; }
     const n = mergeAttempts(d.attempts);
+    if (d.flags && typeof d.flags === "object") {
+      const f = flags();
+      for (const [id, r] of Object.entries(d.flags)) if (!(id in f) && r && typeof r === "object") f[id] = { ...r, note: cleanNote(r.note) };
+      saveFlags(f);
+    }
     msg.textContent = n ? `Restored ${n} puzzle ${n === 1 ? "answer" : "answers"}.` : "Nothing new in that backup.";
   });
 }
@@ -131,8 +136,10 @@ function pickDay(n, date = today()) {
   const cool = stats.coolOffDays ?? 7;
   const seen = (p) => srHist(p.id).some((a) => a.date < date);
   // Your own games only once they've had time to fade from memory; Lichess puzzles near your level.
-  const own = bank.filter((p) => seen(p) || (gameAge(p, date) ?? 99) >= cool);
-  const li = lichess.filter((p) => inBand(p) || seen(p));
+  const flagged = flags();
+  const ok = (p) => !(p.id in flagged);
+  const own = bank.filter((p) => ok(p) && (seen(p) || (gameAge(p, date) ?? 99) >= cool));
+  const li = lichess.filter((p) => ok(p) && (inBand(p) || seen(p)));
   const nLi = Math.min(n, li.length ? stats.lichessPerDay ?? 4 : 0);
   const nOwn = n - nLi, nDef = Math.ceil(nOwn * 0.6);         // defence first: it's what loses games
   const out = [], perMotif = {};
@@ -157,7 +164,7 @@ function pickDay(n, date = today()) {
   take(liNew, Math.max(0, n - out.length - Math.max(0, nOwn - have("own"))));
   take([...ownNew, ...liNew], n - out.length);
   take([...ownOrd, ...liOrd], n - out.length, 99);      // relax the cap; allow more repeats
-  take(ordered(bank, date), n - out.length, 99);                // last resort: recent games
+  take(ordered(bank.filter(ok), date), n - out.length, 99);    // last resort: recent games
   // Mix them: a Lichess puzzle every third slot.
   const o = out.filter((p) => p.src !== "lichess"), l = out.filter((p) => p.src === "lichess"), mixed = [];
   for (let i = 0; o.length || l.length; i++) mixed.push(((i % 3 === 1 && l.length) || !o.length ? l : o).shift());
@@ -167,7 +174,10 @@ function todaysIds() {
   const key = "coach-day";
   try {
     const saved = JSON.parse(localStorage.getItem(key) || "null");
-    if (saved && saved.date === today() && saved.ids.every((id) => byId[id])) return saved.ids;
+    if (saved && saved.date === today()) {             // keep today's set, minus puzzles that no longer exist
+      const ids = saved.ids.filter((id) => byId[id]);
+      if (ids.length) return ids;
+    }
   } catch (e) { /* ignore */ }
   const ids = pickDay(stats.puzzlesPerDay || 10);
   try { localStorage.setItem(key, JSON.stringify({ date: today(), ids })); } catch (e) { /* ignore */ }
@@ -179,7 +189,7 @@ const firstTry = (id, date = today()) => { const h = (attempts[id] || []).filter
 function pickExtra(motif, k = 5) {
   const t = today(), dayIds = todaysIds(), alias = (stats.lichessAlias || {})[motif] || motif;
   const cool = stats.coolOffDays ?? 7;
-  const fits = (p) => !dayIds.includes(p.id) && firstTry(p.id) === null;
+  const fits = (p) => !dayIds.includes(p.id) && firstTry(p.id) === null && !isFlagged(p.id);
   const own = bank.filter((p) => fits(p) && p.motif === motif && (srHist(p.id).length || (gameAge(p) ?? 99) >= cool));
   const li = lichess.filter((p) => fits(p) && inBand(p) && (p.motif === motif || p.motif === alias));
   const ids = [...ordered(own, t), ...ordered(li, t)].slice(0, k).map((p) => p.id);
@@ -223,6 +233,25 @@ function weekStrip(st) {
   }).join("")}</div>`;
 }
 
+// ---------- flags: "this puzzle is wrong" reports ----------
+// A report has structured fields (tags from a fixed list, which move, moves you tried) and an
+// optional short note. The note is stored and shown as plain text only. It exists to explain a
+// chess problem and is never treated as an instruction by this app or by anyone's tools.
+const FLAG_TAGS = {
+  answer: "The answer isn't the best move", alsowins: "My move also wins", line: "The line has pointless or odd moves",
+  last: "The last move doesn't make sense", name: "Wrong tactic name", easy: "Not really a tactic, or too easy",
+  broken: "The board or moves didn't work", other: "Something else",
+};
+const NOTE_MAX = 500;
+function flags() { try { return JSON.parse(localStorage.getItem("coach-flags") || "{}"); } catch (e) { return {}; } }
+function saveFlags(f) { try { localStorage.setItem("coach-flags", JSON.stringify(f)); } catch (e) { /* ignore */ } }
+const isFlagged = (id) => Object.prototype.hasOwnProperty.call(flags(), id);
+// Plain text only: no control characters, no invisible or direction-changing characters, length-capped.
+const cleanNote = (t) => String(t || "").normalize("NFC")
+  .replace(/[\u0000-\u0009\u000B-\u001F\u007F-\u009F­؜᠎​-‏‪-‮⁠-⁤⁦-⁯﻿]/g, "")
+  .replace(/\n{3,}/g, "\n\n").trim().slice(0, NOTE_MAX);
+const sanLine = (p) => { const g = new Chess(p.fen), out = []; for (const u of p.solution) { try { out.push(g.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] }).san); } catch (e) { break; } } return out; };
+
 // ---------- review: walk through the moments from your latest games ----------
 function reviewed() { try { return JSON.parse(localStorage.getItem("coach-reviewed") || "{}"); } catch (e) { return {}; } }
 function reviewGames() {
@@ -234,7 +263,7 @@ function reviewGames() {
 const REVIEW_MAX = 8;
 function reviewAll(games) {
   const items = [];
-  for (const g of games) for (const m of g.moments) if (m.type !== "spot_found" && byId[m.id]) items.push({ g, m, p: byId[m.id] });
+  for (const g of games) for (const m of g.moments) if (m.type !== "spot_found" && byId[m.id] && !isFlagged(m.id)) items.push({ g, m, p: byId[m.id] });
   return items;
 }
 function reviewItems(games) {
@@ -305,7 +334,7 @@ function startPuzzle(id, ctx) {
   const game = new Chess(p.fen);
   // Training shows every position from the side to move, like any puzzle; review keeps your own side.
   const flip = personal(ctx) ? p.orient === "black" : game.turn() === "b";
-  P = { p, game, idx: 0, mistakes: 0, hinted: false, done: false, revealed: false, tried: false, sel: null, msg: "", ctx, flip,
+  P = { p, game, idx: 0, mistakes: 0, hinted: false, done: false, revealed: false, tried: false, wrong: [], sel: null, msg: "", ctx, flip,
         last: p.pre ? uciSq(p.pre.uci) : [], frame: 0, frames: null, recorded: false };
   if (location.hash !== "#puzzle") location.hash = "puzzle";   // route() renders it
   else { renderPuzzle(); window.scrollTo(0, 0); }
@@ -330,6 +359,7 @@ function tryMove(from, to) {
   if (!ok) {
     g.undo();
     P.mistakes++;
+    if (P.wrong.length < 5) P.wrong.push(uci);
     P.msg = `<span class="bad">Not the move. Try again, or show the answer.</span>`;
     P.sel = null;
     record(false);
@@ -450,12 +480,14 @@ function renderPuzzle() {
     <p style="margin-top:12px">${esc(p.explain)}</p>
     ${p.tip ? `<p class="small mute" style="margin-top:8px">${esc(p.tip)}</p>` : ""}
     ${personal(ctx) ? "" : `<p class="small mute" style="margin-top:8px">${origin(p)}</p>`}
-    <div class="two" style="margin-top:16px">
+    <p style="margin-top:10px"><button class="linkbtn" id="flag">⚑ Something wrong with this puzzle?</button></p>
+    <div class="two" style="margin-top:10px">
       ${p.game && p.game.url ? `<a class="btn" href="${esc(p.game.url)}" target="_blank" rel="noopener">${p.src === "lichess" ? "Open on Lichess" : "Open game"}</a>` : "<span></span>"}
       ${after}
     </div>`;
   $("#fp").onclick = () => { P.frame--; renderPuzzle(); };
   $("#fn").onclick = () => { P.frame++; renderPuzzle(); };
+  $("#flag").onclick = () => openFlag(p.id, "puzzle", P.wrong);
   if (next) $("#next").onclick = () => startPuzzle(next, ctx);
 }
 function nextInDay() { return todaysIds().find((id) => firstTry(id) === null && id !== P.p.id) || null; }
@@ -626,7 +658,9 @@ function renderReview() {
     ${it.p.tip ? `<p class="small mute" style="margin-top:8px">${esc(it.p.tip)}</p>` : ""}
     <div class="two" style="margin-top:16px"><button class="btn" id="try">Try it yourself</button>
       <button class="btn pri" id="nextm">${last ? "Finish review" : "Next moment"}</button></div>
-    <p class="tiny mute" style="margin-top:8px">Review doesn't count toward your streak or skill scores: you remember these games.</p>`;
+    <p class="tiny mute" style="margin-top:8px">Review doesn't count toward your streak or skill scores: you remember these games.</p>
+    <p style="margin-top:8px"><button class="linkbtn" id="flag">⚑ Something wrong with this moment?</button></p>`;
+  $("#flag").onclick = () => openFlag(it.p.id, "review", []);
   $("#fp").onclick = () => { R.frame = Math.max(0, R.frame - 1); renderReview(); };
   $("#fn").onclick = () => { R.frame = Math.min(frames.length - 1, R.frame + 1); renderReview(); };
   $("#try").onclick = () => startPuzzle(it.p.id, "review");
@@ -669,7 +703,8 @@ function renderTracker() {
       <p class="small mute">${Object.values(attempts).flat().length} puzzle answers, saved ${server ? "on your computer and this phone" : "on this phone only"}.${server ? "" : " Back up now and then, so a new phone or cleared browser data doesn't wipe your history."}</p>
       <div class="grid2" style="margin-top:10px"><button class="btn" id="backup">Back up</button><label class="btn" for="restore">Restore</label></div>
       <input type="file" id="restore" accept="application/json,.json" hidden>
-      <p class="small" id="backup-msg" style="margin-top:8px" aria-live="polite"></p></section>`;
+      <p class="small" id="backup-msg" style="margin-top:8px" aria-live="polite"></p></section>
+    <p style="margin-top:14px"><a class="small" href="#admin">Maker dashboard ›</a></p>`;
   $("#backup").onclick = backupProgress;
   $("#restore").onchange = (e) => restoreProgress(e.target);
 }
@@ -710,11 +745,212 @@ function renderGame(i) {
   $("#view").querySelectorAll("[data-id]").forEach((b) => (b.onclick = () => startPuzzle(b.dataset.id, "game")));
 }
 
+// ---------- report a problem with a puzzle ----------
+let F = null;   // the report being written
+function openFlag(id, back, tried) {
+  F = { id, back, tried: (tried || []).filter((u) => /^[a-h][1-8][a-h][1-8][qrbn]?$/.test(u)).slice(0, 5), saved: false };
+  location.hash = "flag";
+}
+function issueUrl(r, p) {
+  if (!stats.repo || !/^[\w.-]+\/[\w.-]+$/.test(stats.repo)) return null;
+  const line = sanLine(p);
+  const q = new URLSearchParams({
+    template: "puzzle_report.yml", title: `Puzzle report: ${r.id}`, puzzle: r.id, fen: p.fen, line: line.join(" "),
+    tags: r.tags.map((t) => FLAG_TAGS[t]).join("; "), move: r.move == null ? "Whole puzzle" : `${r.move + 1}. ${line[r.move] || ""}`,
+    tried: r.tried.join(" "), note: r.note,
+  });
+  return `https://github.com/${stats.repo}/issues/new?${q.toString()}`;
+}
+function renderFlag() {
+  const p = byId[F.id];
+  if (!p) { location.hash = "today"; return; }
+  const back = F.back === "review" ? ["review", "Review"] : ["puzzle", "Puzzle"];
+  if (F.saved) {
+    const r = flags()[F.id], url = r ? issueUrl(r, p) : null;
+    $("#view").innerHTML = `<h1>Report saved</h1>
+      <p style="margin-top:8px">Thanks. This puzzle won't be picked again.</p>
+      ${url ? `<section class="card"><h3>Send it to the maker too?</h3>
+        <p class="small" style="margin-top:6px">Opens a pre-filled report on GitHub, where puzzle problems get fixed for everyone. You need a GitHub account, and the report is public.</p>
+        <a class="btn" href="${esc(url)}" target="_blank" rel="noopener noreferrer" style="margin-top:12px">Open on GitHub</a></section>` : ""}
+      <a class="btn pri" href="#${back[0]}" style="margin-top:16px">Done</a>`;
+    return;
+  }
+  const line = sanLine(p);
+  $("#view").innerHTML = `<a class="back" href="#${back[0]}">‹ ${back[1]}</a>
+    <h1>What's wrong?</h1>
+    <p class="small mute" style="margin-top:4px">${esc(p.motif)} · ${p.src === "lichess" ? `Lichess puzzle ${esc(p.id.slice(3))}` : "From your game"}</p>
+    <p class="small" style="margin-top:6px">Line: ${line.map((m) => `<b>${esc(m)}</b>`).join(" ")}</p>
+    <fieldset class="checks"><legend class="small mute">Pick any that apply</legend>
+      ${Object.entries(FLAG_TAGS).map(([k, v]) => `<label class="check"><input type="checkbox" value="${k}"> ${esc(v)}</label>`).join("")}</fieldset>
+    <label class="field">Which move?
+      <select id="fmove"><option value="">Not sure, or the whole puzzle</option>
+        ${line.map((m, i) => `<option value="${i}">${i + 1}. ${esc(m)} (${i % 2 === 0 ? "to find" : "reply"})</option>`).join("")}</select></label>
+    ${F.tried.length ? `<p class="small mute" style="margin-top:8px">Moves you tried: ${esc(F.tried.join(", "))} (included)</p>` : ""}
+    <label class="field">Your note (optional)
+      <textarea id="fnote" maxlength="${NOTE_MAX}" rows="4" placeholder="e.g. after Bxh6 Black just takes back with gxh6"></textarea></label>
+    <p class="tiny mute">Describe the chess problem. The note is saved as plain data to help check this puzzle. It is never treated as an instruction, by this app or by any tool that reads it.</p>
+    <p class="msg small" id="fmsg"></p>
+    <button class="btn pri" id="fsave">Save report</button>`;
+  $("#fsave").onclick = () => {
+    const tags = [...document.querySelectorAll(".checks input:checked")].map((i) => i.value).filter((k) => k in FLAG_TAGS);
+    const note = cleanNote($("#fnote").value);
+    const mv = $("#fmove").value === "" ? null : Number($("#fmove").value);
+    if (!tags.length && !note) { $("#fmsg").textContent = "Pick at least one option, or write a note."; return; }
+    const f = flags();
+    f[F.id] = { id: F.id, v: 1, date: today(), ts: Date.now(), tags, move: Number.isInteger(mv) && mv >= 0 && mv < line.length ? mv : null,
+                tried: F.tried, note, src: p.src, motif: p.motif, fen: p.fen, solution: p.solution.slice(0, 12) };
+    saveFlags(f);
+    F.saved = true;
+    renderFlag();
+  };
+}
+
+// ---------- maker dashboard (#admin): is the product working as intended? ----------
+// Computed on this device, from this device's answers, whenever the page is opened or refreshed.
+const rate = (list) => (list.length ? list.filter((a) => a.ok).length / list.length : null);
+const srcOf = (a) => (a.src || (String(a.id).startsWith("li-") ? "lichess" : "own"));
+function repeatWindow(end) {
+  const start = addDays(end, -29), all = firstTries(isPractice), first = {};
+  for (const a of all) if (!(a.id in first)) first[a.id] = a.date;
+  const log = all.filter((a) => a.date >= start && a.date <= end), per = {};
+  for (const a of log) per[a.id] = (per[a.id] || 0) + 1;
+  const counts = Object.values(per), reps = log.filter((a) => first[a.id] < a.date), fresh = log.filter((a) => first[a.id] === a.date);
+  const hist = { 1: 0, 2: 0, 3: 0, "4+": 0 };
+  for (const c of counts) hist[c >= 4 ? "4+" : c]++;
+  return { start, end, unique: counts.length, slots: log.length, repeated: counts.filter((c) => c >= 2).length,
+           repeatSlots: reps.length, max: counts.length ? Math.max(...counts) : 0, hist, okRepeat: rate(reps), okFirst: rate(fresh), nRep: reps.length, nFirst: fresh.length };
+}
+function worstWindow() {
+  const all = firstTries(isPractice);
+  if (!all.length) return null;
+  let best = null;
+  for (let d = all.map((a) => a.date).sort()[0]; d <= today(); d = addDays(d, 1)) {
+    const w = repeatWindow(d);
+    if (!best || w.repeated > best.repeated) best = w;
+  }
+  return best;
+}
+// Relevance judge: is each training puzzle on one of your 5 costliest tactics (last 8 weeks)?
+// A rule, not a model: the tactic of each puzzle and your weakness ranking are both known exactly.
+function judgeRelevance(end) {
+  const start = addDays(end, -29), weak = stats.weakMotifs || {}, alias = stats.lichessAlias || {};
+  const top = Object.keys(weak).slice(0, 5), names = (m) => [m, alias[m] || m];
+  const log = firstTries(isTrain).filter((a) => a.date >= start && a.date <= end && a.motif);
+  const hit = (a) => top.some((m) => names(m).includes(a.motif));
+  const totalWeak = top.reduce((s, m) => s + weak[m], 0) || 1;
+  const coverage = top.map((m) => ({ m, need: weak[m] / totalWeak, got: log.length ? log.filter((a) => names(m).includes(a.motif)).length / log.length : 0 }));
+  const off = {};
+  for (const a of log) if (!hit(a)) off[a.motif] = (off[a.motif] || 0) + 1;
+  return { n: log.length, relevant: log.filter(hit).length, share: log.length ? log.filter(hit).length / log.length : null, top, coverage,
+           off: Object.entries(off).sort((a, b) => b[1] - a[1]).slice(0, 4), at: new Date() };
+}
+let ADMIN = { end: null, gh: null };
+async function fetchGitHub() {
+  if (!stats.repo || !/^[\w.-]+\/[\w.-]+$/.test(stats.repo)) return { repo: null };
+  const api = `https://api.github.com/repos/${stats.repo}`, out = { repo: stats.repo };
+  try {
+    const r = await fetch(`${api}/actions/workflows/coach.yml/runs?per_page=1`, { cache: "no-store" });
+    if (r.ok) { const j = await r.json(), run = j.workflow_runs && j.workflow_runs[0]; if (run) out.run = { status: run.status, conclusion: run.conclusion, at: run.created_at, url: run.html_url }; }
+  } catch (e) { /* offline */ }
+  try {
+    const r = await fetch(`${api}/issues?labels=puzzle-flag&state=all&per_page=100`, { cache: "no-store" });
+    if (r.ok) { const j = (await r.json()).filter((i) => !i.pull_request); out.flags = { open: j.filter((i) => i.state === "open").length, closed: j.filter((i) => i.state === "closed").length }; }
+  } catch (e) { /* offline */ }
+  return out;
+}
+function bar(v, max = 1) { return `<span class="mbar"><b style="width:${Math.max(0, Math.min(100, Math.round(100 * (v || 0) / max)))}%"></b></span>`; }
+function renderAdmin() {
+  const t = today(), end = ADMIN.end && ADMIN.end <= t ? ADMIN.end : t;
+  const w = repeatWindow(end), worst = worstWindow(), rel = judgeRelevance(end), st = streakInfo();
+  const fl = Object.values(flags()), cool = stats.coolOffDays ?? 7;
+  const seenEver = (p) => srHist(p.id).length > 0;
+  const ownReady = bank.filter((p) => !seenEver(p) && !isFlagged(p.id) && (gameAge(p) ?? 99) >= cool).length;
+  const cooling = bank.filter((p) => !seenEver(p) && (gameAge(p) ?? 99) < cool);
+  const liReady = lichess.filter((p) => !seenEver(p) && inBand(p) && !isFlagged(p.id)).length;
+  const ownPerDay = (stats.puzzlesPerDay || 10) - (stats.lichessPerDay ?? 4);
+  const prac = firstTries(isPractice), last30 = prac.filter((a) => daysBetween(a.date, t) < 30);
+  const bucket = (a) => { if (srcOf(a) === "lichess") return "Lichess"; const age = a.age ?? (byId[a.id] ? gameAge(byId[a.id], a.date) : null); return age == null ? "Own, age unknown" : age < 7 ? "Own, game under 7 days old" : age < 14 ? "Own, 7–13 days" : age < 30 ? "Own, 14–29 days" : "Own, 30+ days"; };
+  const groups = {};
+  for (const a of last30) (groups[bucket(a)] = groups[bucket(a)] || []).push(a);
+  const trainDays = new Set(firstTries(isTrain).filter((a) => daysBetween(a.date, t) < 30).map((a) => a.date));
+  const fullDays = Object.keys(st.status).filter((d) => st.status[d] === "done" && daysBetween(d, t) < 30).length;
+  const allAtt = Object.values(attempts).flat().filter((a) => daysBetween(a.date, t) < 30 && a.mode !== "review");
+  const noTry = allAtt.filter((a) => a.tried === false).length;
+  const reviewedN = Object.values(reviewed()).filter((d) => daysBetween(d, t) < 30).length;
+  const tagCount = {};
+  for (const f of fl) for (const k of f.tags || []) tagCount[k] = (tagCount[k] || 0) + 1;
+  const q = stats.quality || {}, gh = ADMIN.gh || {}, tg = stats.targets || {};
+  const pctN = (x) => (x == null ? "–" : pct(x));
+  $("#view").innerHTML = `<a class="back" href="#tracker">‹ Tracker</a>
+    <div class="row" style="align-items:center"><h1>Maker dashboard</h1><button class="btn" id="arefresh" style="width:auto;min-height:40px">Refresh</button></div>
+    <p class="small mute" style="margin-top:4px">${esc(stats.user)} · answers from this device · computed ${rel.at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })}</p>
+    <label class="field">30-day window ending <input type="date" id="aend" value="${end}" max="${t}"></label>
+
+    <section class="box"><h3>1. Repeats</h3>
+      <div class="grid3"><div><p class="tiny mute">Puzzles repeated</p><p class="big">${w.repeated}</p><p class="tiny mute">of ${w.unique} practised</p></div>
+        <div><p class="tiny mute">Repeat slots</p><p class="big">${pctN(w.slots ? w.repeatSlots / w.slots : null)}</p><p class="tiny mute">${w.repeatSlots} of ${w.slots}; cap 40%</p></div>
+        <div><p class="tiny mute">Most seen</p><p class="big">${w.max}×</p><p class="tiny mute">one puzzle</p></div></div>
+      <table class="wrap"><thead><tr><th>Times seen in window</th><th>Puzzles</th></tr></thead><tbody>${Object.entries(w.hist).map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join("")}</tbody></table>
+      <p class="small" style="margin-top:8px">First try on repeats: <b>${pctN(w.okRepeat)}</b> (${w.nRep}) vs first time: <b>${pctN(w.okFirst)}</b> (${w.nFirst}).</p>
+      <p class="tiny mute">Any 30-day period: the most repeated was ${worst ? `${worst.repeated} puzzles, ${esc(worst.start)} to ${esc(worst.end)}` : "–"}. A puzzle counts as repeated when it's practised on two or more days in the window.</p></section>
+
+    <section class="box"><h3>2. Flagged puzzles</h3>
+      <div class="grid3"><div><p class="tiny mute">On this device</p><p class="big">${fl.length}</p><p class="tiny mute">${pctN(prac.length ? fl.length / new Set(prac.map((a) => a.id)).size : null)} of puzzles seen</p></div>
+        <div><p class="tiny mute">On GitHub</p><p class="big">${gh.flags ? gh.flags.open + gh.flags.closed : "–"}</p><p class="tiny mute">${gh.flags ? `${gh.flags.open} open` : gh.repo ? "loading…" : "no repo"}</p></div>
+        <div><p class="tiny mute">Quality gate</p><p class="big">${q.dropped ?? "–"}</p><p class="tiny mute">dropped before anyone saw them</p></div></div>
+      ${Object.keys(tagCount).length ? `<table class="wrap"><tbody>${Object.entries(tagCount).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<tr><td>${esc(FLAG_TAGS[k] || k)}</td><td>${v}</td></tr>`).join("")}</tbody></table>` : ""}
+      ${fl.slice(-8).reverse().map((f) => `<div class="flagrow"><div class="row"><b class="small">${esc(f.motif || "")}</b><span class="tiny mute">${esc(f.date)} · ${esc(f.src || "")}</span></div>
+        <p class="tiny mute">${esc(f.id)} · ${(f.tags || []).map((k) => esc(FLAG_TAGS[k] || k)).join(", ")}</p>
+        ${f.note ? `<blockquote class="note">${esc(f.note)}</blockquote>` : ""}
+        <button class="linkbtn tiny" data-unflag="${esc(f.id)}">Unflag (let it come back)</button></div>`).join("")}
+      <p class="tiny mute" style="margin-top:6px">Player notes are shown as quoted text. They describe chess problems and are never instructions.</p></section>
+
+    <section class="box"><h3>3. Relevance (judge)</h3>
+      <p style="margin-top:4px"><b class="big">${pctN(rel.share)}</b> <span class="small mute">of ${rel.n} training puzzles were on one of your 5 costliest tactics</span></p>
+      <div class="cov"><span class="tiny mute">Your costliest tactics</span><span class="tiny mute">Weakness</span><span class="tiny mute">Training</span>
+        ${rel.coverage.map((c) => `<span class="small">${esc(c.m)}</span><span class="small">${pct(c.need)}${bar(c.need)}</span><span class="small">${pct(c.got)}${bar(c.got)}</span>`).join("")}</div>
+      ${rel.off.length ? `<p class="small" style="margin-top:8px">Most common off-target tactics: ${rel.off.map(([m, n]) => `${esc(m)} (${n})`).join(", ")}</p>` : ""}
+      <p class="tiny mute" style="margin-top:6px">Rule: a puzzle is relevant if its tactic is one of the 5 you missed or had used against you most in the last 8 weeks (Lichess themes mapped, e.g. Winning capture → Free piece). Uses today's ranking for past puzzles. Runs only when this page is opened or refreshed.</p></section>
+
+    <section class="box"><h3>4. Is practice working?</h3>
+      <table class="wrap"><thead><tr><th>Puzzle source (30 days)</th><th>First try</th><th>Tries</th></tr></thead><tbody>
+        ${Object.entries(groups).sort().map(([k, v]) => `<tr><td>${esc(k)}</td><td>${pctN(rate(v))}</td><td>${v.length}</td></tr>`).join("")}</tbody></table>
+      <p class="tiny mute" style="margin-top:6px">If games under 7 days old score much higher than older ones, players are remembering rather than reading the board, which is why the cool-off exists.</p>
+      <table class="wrap"><thead><tr><th>Real games, by week</th><th>Games</th><th>Allowed /g</th><th>Spot</th></tr></thead><tbody>
+        ${stats.weeks.slice(0, 6).map((wk) => `<tr><td>${weekLabel(wk)}</td><td>${wk.games}</td><td class="${wk.allowedPerGame <= (tg.allowedPerGame ?? 0.5) ? "good" : ""}">${wk.allowedPerGame}</td><td>${pct(wk.spot)}</td></tr>`).join("")}</tbody></table>
+      <p class="tiny mute" style="margin-top:6px">Targets: allowed per game ≤ ${tg.allowedPerGame ?? 0.5}, spot rate ≥ ${pct(tg.spot ?? 0.7)}. Puzzles are the input; these are the outcome.</p></section>
+
+    <section class="box"><h3>5. Engagement (30 days)</h3>
+      <div class="grid3"><div><p class="tiny mute">Days trained</p><p class="big">${trainDays.size}</p><p class="tiny mute">${fullDays} full sets</p></div>
+        <div><p class="tiny mute">Streak</p><p class="big">${st.current}</p><p class="tiny mute">best ${st.best}</p></div>
+        <div><p class="tiny mute">Shown without a try</p><p class="big">${pctN(allAtt.length ? noTry / allAtt.length : null)}</p><p class="tiny mute">${noTry} of ${allAtt.length}</p></div></div>
+      <p class="small" style="margin-top:8px">Games reviewed: ${reviewedN} · extra practice: ${firstTries((a) => a.mode === "extra").filter((a) => daysBetween(a.date, t) < 30).length} puzzles.</p></section>
+
+    <section class="box"><h3>6. Supply</h3>
+      <table class="wrap"><tbody>
+        <tr><td>New own puzzles ready</td><td>${ownReady}</td><td class="mute">${ownPerDay ? `about ${Math.floor(ownReady / ownPerDay)} days at ${ownPerDay}/day` : ""}</td></tr>
+        <tr><td>Own puzzles cooling off</td><td>${cooling.length}</td><td class="mute">${cooling.length ? `next ready ${esc(addDays(cooling.map((p) => gameDay(p)).sort()[0], cool))}` : ""}</td></tr>
+        <tr><td>New Lichess puzzles at your level</td><td>${liReady}</td><td class="mute">band ${stats.level && stats.level.band ? stats.level.band.join("–") : "–"}</td></tr>
+        <tr><td>Quality gate (own positions)</td><td>${q.kept ?? "–"} kept</td><td class="mute">${q.shortened ?? 0} shortened, ${q.dropped ?? 0} dropped (gap ${q.onlyMoveGap ?? "–"})</td></tr>
+      </tbody></table></section>
+
+    <section class="box"><h3>7. Pipeline</h3>
+      <p class="small">Games last analysed: ${esc(stats.generated.replace("T", " "))}.</p>
+      <p class="small" style="margin-top:4px">Latest GitHub run: ${gh.run ? `<a href="${esc(gh.run.url)}" target="_blank" rel="noopener">${esc(gh.run.conclusion || gh.run.status)}</a>, ${esc(gh.run.at.replace("T", " ").slice(0, 16))} UTC` : gh.repo ? "loading…" : "not on GitHub"}</p></section>
+    <p class="tiny mute" style="margin-top:10px">Each person's answers stay on their own device, so this page shows one player. GitHub reports cover everyone who sends one.</p>`;
+  $("#arefresh").onclick = () => { ADMIN.gh = null; renderAdmin(); };
+  $("#aend").onchange = (e) => { ADMIN.end = e.target.value || null; renderAdmin(); };
+  document.querySelectorAll("[data-unflag]").forEach((b) => (b.onclick = () => { const f = flags(); delete f[b.dataset.unflag]; saveFlags(f); renderAdmin(); }));
+  if (!ADMIN.gh) fetchGitHub().then((g) => { ADMIN.gh = g; if (location.hash === "#admin") renderAdmin(); });
+}
+
 function route() {
   const h = location.hash.slice(1) || "today";
-  document.querySelectorAll("nav.tabs a").forEach((a) => a.classList.toggle("on", h.startsWith(a.dataset.tab) || (h.startsWith("game-") && a.dataset.tab === "games") || ((h === "summary" || h === "review") && a.dataset.tab === "today")));
+  document.querySelectorAll("nav.tabs a").forEach((a) => a.classList.toggle("on", h.startsWith(a.dataset.tab) || (h.startsWith("game-") && a.dataset.tab === "games") || ((h === "summary" || h === "review" || h === "flag") && a.dataset.tab === "today") || (h === "admin" && a.dataset.tab === "tracker")));
   if (h === "puzzle" && P) renderPuzzle();
   else if (h === "summary") renderSummary();
+  else if (h === "flag" && F) renderFlag();
+  else if (h === "admin") renderAdmin();
   else if (h === "review") renderReview();
   else if (h === "tracker") renderTracker();
   else if (h === "games") renderGames();

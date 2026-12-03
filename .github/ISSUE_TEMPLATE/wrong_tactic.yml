@@ -1,7 +1,7 @@
 name: Wrong tactic
 description: The coach flagged something that isn't a tactic, named it wrong, or missed one.
 title: "Wrong tactic: "
-labels: ["detection"]
+labels: ["detection", "puzzle-flag"]
 body:
   - type: markdown
     attributes:
