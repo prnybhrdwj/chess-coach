@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Chess Coach: fetch new Chess.com games, analyse them, rebuild the phone app's data.
 # Usage:  bash run.sh              (first run downloads ~100 games; later runs only new ones)
-#         bash run.sh --lichess    (also download Lichess puzzles once, for harder practice)
+#         bash run.sh --lichess    (re-download the Lichess puzzles; the first run downloads them anyway)
 #         bash run.sh --nightly    (what the nightly job runs: quiet, no prompts)
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -55,9 +55,9 @@ USER_NAME="$(.venv/bin/python -c 'import json;print(json.load(open("config.json"
 say "3/4 New games for $USER_NAME, then analysis"
 .venv/bin/python pipeline/diagnose.py --user "$USER_NAME" --stockfish "$SF"
 
-if [ "$LICHESS" = 1 ]; then
-  say "Lichess puzzles"
-  .venv/bin/python pipeline/lichess_bank.py --download
+if [ "$LICHESS" = 1 ] || [ ! -f data/lichess_bank.json ]; then
+  say "Lichess puzzles (one-time download, a few hundred MB)"
+  .venv/bin/python pipeline/lichess_bank.py --download || echo "Lichess download failed; your own puzzles still work. Try again with: bash run.sh --lichess"
 fi
 
 say "4/4 Phone app data"

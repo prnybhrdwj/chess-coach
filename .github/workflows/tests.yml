@@ -1,5 +1,6 @@
 # Runs on every push and pull request: known-position tests, then the full pipeline on
-# four fixture games (no network needed), then a check that every puzzle it builds plays legally.
+# four fixture games and a sample of Lichess puzzles (no network needed), then a check that every
+# puzzle it builds plays legally.
 name: Tests
 
 on:
@@ -41,6 +42,7 @@ jobs:
           mkdir -p data
           python -c "import json; g = json.load(open('tests/fixture_games.json'))['games']; json.dump({'user': 'TestPlayer', 'games': g}, open('data/games.json', 'w'))"
           python pipeline/diagnose.py --user TestPlayer --offline --stockfish "$SF"
+          python pipeline/lichess_bank.py --csv tests/lichess_sample.csv
           python pipeline/build_app.py --stockfish "$SF"
 
       - name: Every puzzle plays legally

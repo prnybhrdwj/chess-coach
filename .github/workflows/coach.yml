@@ -1,16 +1,19 @@
 # Runs the coach on GitHub's servers, so your computer can stay off.
 # Every night: fetch new Chess.com games, analyse them with Stockfish, rebuild the puzzles,
-# and publish the phone app to GitHub Pages. Saved games and engine results live on the
+# and publish the phone app to GitHub Pages. Also runs when the app or pipeline changes on main. Saved games and engine results live on the
 # `coach-data` branch, which this workflow overwrites each run (one commit, so it never grows).
 name: Update coach
 
 on:
   schedule:
     - cron: "0 0 * * *" # 00:00 UTC (05:30 in India). GitHub may start scheduled runs a little late.
+  push:
+    branches: [main]
+    paths: ["app/**", "pipeline/**", "config.json", ".github/workflows/coach.yml"]
   workflow_dispatch:
     inputs:
       lichess:
-        description: "Also download Lichess puzzles for harder practice (about 5 extra minutes)"
+        description: "Re-download the Lichess puzzle database (it's downloaded automatically the first time)"
         type: boolean
         default: false
 
@@ -71,8 +74,8 @@ jobs:
       - name: Fetch and analyse new games
         run: python pipeline/diagnose.py --stockfish "$SF"
 
-      - name: Download Lichess puzzles
-        if: ${{ inputs.lichess }}
+      - name: Download Lichess puzzles (first run, or when asked)
+        if: ${{ inputs.lichess || hashFiles('data/lichess_bank.json') == '' }}
         run: python pipeline/lichess_bank.py --download
 
       - name: Build the app's data

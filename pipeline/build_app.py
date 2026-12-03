@@ -13,6 +13,7 @@ import json
 import os
 import sys
 import time
+import zlib
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -24,7 +25,7 @@ import chess.pgn
 ROOT = Path(__file__).resolve().parent.parent
 APPDATA = ROOT / "app" / "data"
 CONFIG = ROOT / "config.json"
-DEFAULT_CONFIG = {"user": "", "timezone": "", "goal_rating": 1500, "goal_date": "2026-12-31", "puzzles_per_day": 10,
+DEFAULT_CONFIG = {"user": "", "timezone": "", "cool_off_days": 7, "lichess_per_day": 4, "goal_rating": 1500, "goal_date": "2026-12-31", "puzzles_per_day": 10,
                   "harder_when": {"spot_rate": 0.70, "allowed_per_game": 0.5}}
 
 TIPS = {
@@ -95,7 +96,8 @@ def puzzle_from_moment(m: dict, g: dict, pgn_nodes: list, engine) -> dict | None
     me = chess.WHITE if g["my_color"] == "white" else chess.BLACK
     side_name = {chess.WHITE: "White", chess.BLACK: "Black"}
     base = {"id": f"own-{gid}-{m['ply']}-{m['type']}", "src": "own", "motif": m["motif"], "orient": g["my_color"],
-            "game": {"url": g["url"], "opp": g["opponent"], "date": datetime.fromtimestamp(g["end_time"]).strftime("%d %b"),
+            "game": {"url": g["url"], "opp": g["opponent"], "ts": g["end_time"],
+                     "date": datetime.fromtimestamp(g["end_time"]).strftime("%d %b"),
                      "move": f"{m['move_label']} {m['played_san']}"},
             "tip": TIPS.get(m["motif"], ""), "kind": m["kind"]}
     if m["type"] == "guard_allowed" and m["kind"] == "stalemate":
@@ -105,6 +107,7 @@ def puzzle_from_moment(m: dict, g: dict, pgn_nodes: list, engine) -> dict | None
         return {**base, "side": "defence", "fen": m["fen"], "solution": [best],
                 "accept": accept_moves(engine, m["fen"], best), "pre": None,
                 "prompt": "You're winning. Find a move that keeps the win.",
+                "trainPrompt": f"{side_name[me]} is winning. Find a move that keeps the win.",
                 "explain": f"In the game {m['played_san']} left them no legal move: stalemate, and a won game became a draw.",
                 "mateAny": False}
     if not m["line_uci"]:
@@ -115,6 +118,7 @@ def puzzle_from_moment(m: dict, g: dict, pgn_nodes: list, engine) -> dict | None
         return {**base, "side": "defence", "fen": m["fen_after"], "solution": m["line_uci"],
                 "pre": {"uci": m["played_uci"], "san": f"{m['move_label']} {m['played_san']}"},
                 "prompt": f"You played {m['move_label']} {m['played_san']}. How does {side_name[opp]} punish it?",
+                "trainPrompt": f"{side_name[me]} just played {m['move_label']} {m['played_san']}. How does {side_name[opp]} punish it?",
                 "explain": f"{' '.join(m['line_san'])} {gain_text(m)}. {found}",
                 "mateAny": m["kind"] == "mate" and len(m["line_uci"]) == 1}
     # attack: your own chance (missed, or found in the game)
@@ -122,10 +126,12 @@ def puzzle_from_moment(m: dict, g: dict, pgn_nodes: list, engine) -> dict | None
     pre = {"uci": prev.move.uci(), "san": prev.parent.board().san(prev.move)} if prev else None
     saving = m["kind"] in ("perpetual", "stalemate_trick")
     prompt = "You're worse here. Find the saving idea." if saving else "Your move. Find the strongest continuation."
+    train_prompt = (f"{side_name[me]} is worse here. Find the saving idea." if saving
+                    else f"{side_name[me]} to move. Find the strongest continuation.")
     after = ("You found this in the game." if m["type"] == "spot_found"
              else f"In the game you played {m['played_san']}.")
     return {**base, "side": "attack", "fen": m["fen"], "solution": m["line_uci"], "pre": pre,
-            "prompt": prompt, "explain": f"{' '.join(m['line_san'])} {gain_text(m)}. {after}",
+            "prompt": prompt, "trainPrompt": train_prompt, "explain": f"{' '.join(m['line_san'])} {gain_text(m)}. {after}",
             "mateAny": m["kind"] == "mate" and len(m["line_uci"]) == 1}
 
 
@@ -188,16 +194,20 @@ def build_stats(results: list, cfg: dict) -> dict:
         "goal": {"rating": cfg["goal_rating"], "date": cfg["goal_date"], "current": current,
                  "pacePerWeek": pace, "projected": projected},
         "puzzlesPerDay": cfg["puzzles_per_day"],
+        "coolOffDays": cfg["cool_off_days"],
+        "lichessPerDay": cfg["lichess_per_day"],
+        "targets": {"spot": hw["spot_rate"], "allowedPerGame": hw["allowed_per_game"]},
         "level": {"center": current, "harder": harder, "band": [current - 150 + (200 if harder else 0),
                                                                current + 150 + (200 if harder else 0)] if current else None},
         "weakMotifs": dict(weak.most_common()),
+        "weakLichess": lichess_weights(weak),
         "costly": [{"name": k, "count": v} for k, v in costly.most_common(3)],
         "rolling4": roll,
         "weeks": [{"start": k.isoformat(), "end": (k + timedelta(days=6)).isoformat(), **agg(v)}
                   for k, v in sorted(weeks.items(), reverse=True)],
         "months": [{"month": f"{y}-{m:02d}", **agg(v)} for (y, m), v in sorted(months.items(), reverse=True)],
         "games": [{
-            "url": g["url"], "when": datetime.fromtimestamp(g["end_time"]).strftime("%d %b %H:%M"),
+            "url": g["url"], "ts": g["end_time"], "when": datetime.fromtimestamp(g["end_time"]).strftime("%d %b %H:%M"),
             "opp": g["opponent"], "oppRating": g.get("opp_rating"), "myRating": g.get("my_rating"),
             "res": g["result"], "color": g["my_color"],
             "found": sum(m["type"] == "spot_found" for m in g["moments"]),
@@ -211,23 +221,44 @@ def build_stats(results: list, cfg: dict) -> dict:
     }
 
 
-def lichess_puzzles() -> list:
+# Our tactic names that have no Lichess theme of their own, mapped to the closest one.
+LICHESS_ALIAS = {"Winning capture": "Free piece", "Pin (attack the pinned piece)": "Pin", "Forcing check": "Mate threat",
+                 "Trade into a won pawn ending": "Push the passed pawn", "Stalemate trick": "Perpetual check"}
+LICHESS_PER_MOTIF = 60
+
+
+def lichess_weights(weak: Counter) -> dict:
+    out: Counter = Counter()
+    for motif, n in weak.items():
+        out[LICHESS_ALIAS.get(motif, motif)] += n
+    return dict(out.most_common())
+
+
+def lichess_puzzles(center: int | None) -> list:
+    """Lichess puzzles from 150 below to 350 above your rating (covers normal and harder practice)."""
     src = ROOT / "data" / "lichess_bank.json"
-    if not src.exists():
+    if not src.exists() or not center:
         return []
+    lo, hi = center - 150, center + 350
+    rows = [r for r in json.loads(src.read_text()) if lo <= r[3] <= hi]
+    rows.sort(key=lambda r: zlib.crc32(r[0].encode()))  # stable shuffle, so each tactic gets a spread of ratings
+    per = Counter()
     out = []
-    for pid, fen, moves, rating, themes in json.loads(src.read_text()):
+    for pid, fen, moves, rating, themes in rows:
+        motif = next((LICHESS_THEMES[t] for t in LICHESS_THEMES if t in themes.split()), None)
+        if not motif or per[motif] >= LICHESS_PER_MOTIF:
+            continue
+        per[motif] += 1
         b = chess.Board(fen)
         mv = moves.split()
         first = chess.Move.from_uci(mv[0])
         san = b.san(first)
         mover = "White" if b.turn == chess.WHITE else "Black"
         b.push(first)
-        motif = next((LICHESS_THEMES[t] for t in LICHESS_THEMES if t in themes.split()), "Tactic")
-        out.append({"id": f"li-{pid}", "src": "lichess", "side": "defence", "motif": motif, "rating": rating,
+        out.append({"id": f"li-{pid}", "src": "lichess", "side": "attack", "motif": motif, "rating": rating,
                     "orient": "white" if b.turn == chess.WHITE else "black", "fen": b.fen(), "solution": mv[1:],
                     "pre": {"uci": mv[0], "san": san}, "kind": "lichess",
-                    "prompt": f"Blunder check: {mover} just played {san}. Punish it.",
+                    "prompt": f"{mover} just played {san}. Punish it.",
                     "explain": f"Lichess puzzle {pid}, rated {rating}.", "tip": TIPS.get(motif, ""),
                     "mateAny": "mateIn1" in themes.split(), "game": {"url": f"https://lichess.org/training/{pid}"}})
     return out
@@ -260,8 +291,9 @@ def main() -> None:
             engine.quit()
     APPDATA.mkdir(parents=True, exist_ok=True)
     (APPDATA / "bank.json").write_text(json.dumps(bank))
-    (APPDATA / "stats.json").write_text(json.dumps(build_stats(d["games"], cfg)))
-    li = lichess_puzzles()
+    stats = build_stats(d["games"], cfg)
+    (APPDATA / "stats.json").write_text(json.dumps(stats))
+    li = lichess_puzzles(stats["goal"]["current"])
     (APPDATA / "lichess.json").write_text(json.dumps(li))
     sides = Counter(p["side"] for p in bank)
     print(f"App data: {len(bank)} puzzles from your games ({sides['defence']} defence, {sides['attack']} attack), "
