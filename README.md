@@ -39,7 +39,7 @@ GitHub runs the analysis every night and hosts the app, so your computer can sta
    - your time zone
    - your rating goal
 3. Go to **Settings → Pages**. Under *Build and deployment*, set **Source** to **GitHub Actions**.
-4. Go to **Actions → Update coach → Run workflow**. The first run analyses about 100 recent rapid games and takes the longest. After that, it runs every night and only analyses new games.
+4. Go to **Actions → Update coach → Run workflow**. The first run analyses about 100 recent rapid games, which took 12 minutes for the maintainer. After that, it runs every night and only analyses new games, which takes a few minutes.
 5. On your phone, open `https://<your-github-username>.github.io/<repo-name>/`, then use **Share → Add to Home Screen**.
 
 > **Privacy:** GitHub Pages sites are public. Anyone with the link can see your puzzles and stats. Your games are already public on Chess.com. Your puzzle answers stay on your phone (see [Your progress](#your-progress)).
